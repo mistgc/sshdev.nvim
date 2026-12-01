@@ -496,6 +496,8 @@ function M.server_status(cfg, parsed, ctx)
     has_session = kv.SESSION == 'yes',
     np_exists = kv.NP_EXISTS == 'yes',
     np_ready = kv.NP_READY_HASH or '',
+    -- the profile the live server runs, not the one this client would use
+    server_np = Scripts.server_profile_from_argv0(kv.SERVER_BIN, ctx.root),
   }
 end
 

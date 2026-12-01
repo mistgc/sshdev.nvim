@@ -1574,9 +1574,14 @@ function M.status(opts)
       local st = Bootstrap.server_status(cfg, parsed, {
         workspace_profile = info.workspace_profile,
         nvim_profile = info.nvim_profile,
+        root = info.remote_root,
       })
       if st and st.running then
         lines[#lines + 1] = ('remote server: running (pid %s, %s)'):format(st.pid or '?', st.addr or '?')
+        if st.server_np and st.server_np ~= info.nvim_profile then
+          lines[#lines + 1] = ('running server profile: %s'):format(st.server_np)
+          lines[#lines + 1] = '  (differs from the profile above; :SshDevConnect! restarts the server)'
+        end
         lines[#lines + 1] = ('saved session: %s'):format(st.has_session and 'yes' or 'no')
       else
         lines[#lines + 1] = 'remote server: not running'

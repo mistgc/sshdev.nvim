@@ -661,6 +661,19 @@ if P=$(FIND_RUNNING); then
   printf '%s\n' "$P" > "$PID_FILE" 2>/dev/null || true
   printf 'SSHDEV:SERVER=running\n'
   printf 'SSHDEV:PID=%s\n' "$P"
+  # Which profile is the RUNNING server actually using? This client's auto key
+  # can differ from it (an earlier connect started the server, or :SshDevSync
+  # changed the config hash) -- argv[0] is <profile>/nvim-bin/bin/nvim.
+  SERVER_BIN=''
+  if [ -r "/proc/$P/cmdline" ]; then
+    SERVER_BIN=$(tr '\0' '\n' < "/proc/$P/cmdline" 2>/dev/null | head -n 1 || true)
+  else
+    SERVER_BIN=$(ps -p "$P" -o args= 2>/dev/null | head -n 1 \
+      | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]].*$//' || true)
+  fi
+  if [ -n "$SERVER_BIN" ]; then
+    printf 'SSHDEV:SERVER_BIN=%s\n' "$SERVER_BIN"
+  fi
 else
   printf 'SSHDEV:SERVER=stopped\n'
 fi
@@ -959,6 +972,31 @@ M._templates = {
 M._fragments = {
   find_running = M.find_running,
 }
+
+---The nvim profile a RUNNING server belongs to, from its argv[0].
+---
+---`:SshDevStatus` can only *plan* a profile (the auto key of this client's
+---config); the live server may have been started by an earlier connect, before
+---`:SshDevSync` changed the config hash, or with `--nvim-profile`. Its argv[0]
+---is `<root>/nvim-profiles/<key>/nvim-bin/bin/nvim`, so that is the only
+---authoritative record.
+---@param argv0 string|nil  first argument of the server process
+---@param root string|nil   remote root (e.g. ~/.sshdev.nvim)
+---@return string|nil profile_dir
+function M.server_profile_from_argv0(argv0, root)
+  if type(argv0) ~= 'string' or argv0 == '' or type(root) ~= 'string' or root == '' then
+    return nil
+  end
+  local prefix = root:gsub('/+$', '') .. '/nvim-profiles/'
+  if argv0:sub(1, #prefix) ~= prefix then
+    return nil
+  end
+  local key, tail = argv0:sub(#prefix + 1):match('^([^/]+)/(.+)$')
+  if not key or tail ~= 'nvim-bin/bin/nvim' then
+    return nil
+  end
+  return prefix .. key
+end
 
 -----------------------------------------------------------------------
 -- Pure parsers for the listing scripts

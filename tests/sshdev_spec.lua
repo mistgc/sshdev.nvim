@@ -892,6 +892,69 @@ T.describe('remote scripts: status/stop use the workspace profile', function()
   ok(rendered.status:find('SSHDEV:NP_READY_HASH=', 1, true) ~= nil, 'status reports nvim profile')
 end)
 
+T.describe('server_profile_from_argv0: the profile the RUNNING server uses', function()
+  ok(Scripts.server_profile_from_argv0 ~= nil, 'server_profile_from_argv0 exists')
+  if Scripts.server_profile_from_argv0 == nil then
+    return
+  end
+  local root = '/home/me/.sshdev.nvim'
+  local np = root .. '/nvim-profiles/--laptop--v0.12.4--1a2b3c4d--'
+  eq(Scripts.server_profile_from_argv0(np .. '/nvim-bin/bin/nvim', root), np, 'the profile bin path maps back')
+  eq(Scripts.server_profile_from_argv0(np .. '/nvim-bin/bin/nvim', root .. '/'), np, 'a trailing slash in root is fine')
+  eq(
+    Scripts.server_profile_from_argv0('/srv/ssh dev/nvim-profiles/--x--v--abc--/nvim-bin/bin/nvim', '/srv/ssh dev'),
+    '/srv/ssh dev/nvim-profiles/--x--v--abc--',
+    'spaces in the remote root are preserved'
+  )
+  eq(Scripts.server_profile_from_argv0('/usr/local/bin/nvim', root), nil, 'a system nvim is not a profile server')
+  eq(
+    Scripts.server_profile_from_argv0(root .. '/nvim-bins/v0.12.4/bin/nvim', root),
+    nil,
+    'the resolved release path is not a profile path'
+  )
+  eq(Scripts.server_profile_from_argv0(np .. '/nvim-bin/bin/nvim', '/other/root'), nil, 'root mismatch')
+  eq(Scripts.server_profile_from_argv0(np .. '/nvim-bin/bin/other', root), nil, 'another binary in the profile')
+  eq(Scripts.server_profile_from_argv0('', root), nil, 'empty argv0')
+  eq(Scripts.server_profile_from_argv0(nil, root), nil, 'nil argv0')
+end)
+
+T.describe('remote scripts: status names the profile of the RUNNING server', function()
+  if vim.fn.executable('sh') ~= 1 then
+    print('  SKIP: no POSIX sh in PATH')
+    return
+  end
+  local base = vim.fs.abspath('tests/.tmp/status-server')
+  Util.rmrf(base)
+  local root = vim.fs.joinpath(base, 'root')
+  local np = vim.fs.joinpath(root, 'nvim-profiles', '--me--v0.12.4--abc--')
+  local ws = vim.fs.joinpath(root, 'workspace-profiles', '--me--home-me-proj--')
+  Util.mkdir_p(vim.fs.joinpath(np, 'nvim-bin/bin'))
+  Util.mkdir_p(ws)
+  write_file(vim.fs.joinpath(ws, 'session.lua'), '-- noop\n')
+
+  -- the "server": any long-lived process started through the profile's bin
+  -- path; argv[0] is what identifies the profile, not the binary itself
+  local bin = vim.fs.joinpath(np, 'nvim-bin/bin/nvim')
+  eq(vim.fn.system({ 'ln', '-sf', '/bin/sleep', bin }), '', 'profile bin symlinked to sleep')
+  local proc = vim.system({ bin, '30' }, { text = true })
+  vim.fn.writefile({ tostring(proc.pid) }, vim.fs.joinpath(ws, 'server.pid'))
+
+  local script = vim.fs.joinpath(base, 'status.sh')
+  write_file(script, Util.render(Scripts.status, {
+    WS_PROFILE = ws,
+    NP = np,
+    FIND_RUNNING = Scripts.find_running,
+  }))
+  local res = vim.system({ 'sh', script }, { text = true }):wait()
+  pcall(proc.kill, proc, 9)
+  eq(res.code, 0, 'status runs: ' .. tostring(res.stderr))
+  local kv = Util.parse_keyvals(res.stdout)
+  eq(kv.SERVER, 'running', 'the server is detected')
+  eq(kv.SERVER_BIN, bin, 'argv[0] of the running server is reported')
+  eq(Scripts.server_profile_from_argv0(kv.SERVER_BIN, root), np, 'it maps back to the profile')
+  Util.rmrf(base)
+end)
+
 T.describe('remote scripts: listing scripts filter by client host', function()
   local rendered = render_all()
   ok(rendered.list_workspace:find('client-host', 1, true) ~= nil, 'workspace list uses client-host')
