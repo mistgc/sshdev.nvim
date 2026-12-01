@@ -351,6 +351,12 @@ function M.upload_config(cfg, parsed, layout)
   return true
 end
 
+---How many headless install passes to try when nvim's own async cap aborts
+---one. `vim.pack.add()` waits with `_async.lua`'s fixed 120 s `max_timeout`
+---(no `timeouts.install` can raise that), so on a slow link the first pass
+---stops mid-checkout; each pass resumes where the previous one stopped.
+local INSTALL_ATTEMPTS = 3
+
 ---Swap the uploaded config in and install the plugins (once per profile).
 ---@param cfg table
 ---@param parsed table
@@ -373,6 +379,7 @@ function M.commit_profile(cfg, parsed, layout, opts)
     LOCK_WAIT = tostring(math.max(1, math.floor(cfg.timeouts.lock))),
     FORCE = opts.force and '1' or '0',
     INSTALL_CMDS = extra,
+    INSTALL_ATTEMPTS = tostring(INSTALL_ATTEMPTS),
   })
   local res = Ssh.run_script(cfg, parsed, script, {
     timeout = cfg.timeouts.install + cfg.timeouts.lock + 60,

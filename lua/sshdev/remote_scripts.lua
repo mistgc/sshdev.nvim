@@ -353,16 +353,69 @@ printf 'SSHDEV:PREPARED=1\n'
 ---profile. A mkdir lock serializes concurrent bootstraps of the same profile;
 ---waiters poll for `.ready` and steal the lock only when its owner is dead.
 ---
----Two integrity guards protect against a silently broken profile:
----  * leftover plugin trees from an interrupted install (network drop, a
----    killed nvim, a timeout) are removed before installing: vim.pack only
----    looks at "directory exists + lockfile entry", so a half-checked-out
----    worktree would otherwise be reused forever and break `require()` at
----    startup;
----  * `nvim --headless` exits 0 even when `init.lua` raises (it only prints
----    E5113), so a config that cannot load would still be marked `.ready`.
----    The install output is scanned and a config error fails the install.
-M.commit = [==[
+---`vim.pack` decides "installed" from the directory alone, so a clone that
+---never reached its `git checkout` (vim.pack caps one install pass at
+---`_async.lua`'s fixed 120s, so a slow link hits it) or a tree a killed
+---process left behind is reused forever and its `require()` fails at every
+---startup. A tree interrupted before checkout reports a STAGED deletion
+---(`D  file`), one whose files were removed after checkout reports an
+---UNSTAGED deletion (` D file`): both are incomplete, so match a `D` in
+---either porcelain column (a single `'^ D'` matched only the second one).
+---
+---Takes the pack dir in `$PACK_OPT`, defines `REPAIR_TREES()`.
+M.repair_trees = [==[
+REPAIR_TREES() {
+  [ -d "$PACK_OPT" ] || return 0
+  command -v git >/dev/null 2>&1 || return 0
+  for _sshdev_tree in "$PACK_OPT"/*; do
+    [ -d "$_sshdev_tree" ] || continue
+    if [ ! -d "$_sshdev_tree/.git" ] \
+      || git -C "$_sshdev_tree" status --porcelain --untracked-files=no 2>/dev/null | grep -qE '^(D|.D)'; then
+      rm -rf "$_sshdev_tree"
+    fi
+  done
+  return 0
+}
+]==]
+
+---Run the headless install, retrying the abort that nvim itself causes.
+---
+---`vim.pack.add()` installs with `async.run(...):wait()`, and `_async.lua`
+---hard-codes `max_timeout = 120000` for that wait: no `timeouts.install` can
+---raise it, so a slow link stops the first pass mid-checkout. Each pass makes
+---progress (plugins already on disk are skipped), so repair the trees the
+---abort left behind and run again -- bounded, and only for that signature.
+---
+---Uses `$NP`, `$BIN`, `$PACK_OPT` and `REPAIR_TREES()`; sets `INSTALL_LOG`
+---and `INSTALL_RC`.
+M.install_headless = [==[
+INSTALL_LOG="$NP/.install.log"
+INSTALL_RC=0
+_sshdev_attempt=1
+while :; do
+  INSTALL_RC=0
+  "$BIN" --headless{{INSTALL_CMDS}} +qa! >"$INSTALL_LOG" 2>&1 || INSTALL_RC=$?
+  if ! grep -qE '_async\.lua:[0-9]+: timeout' "$INSTALL_LOG" 2>/dev/null; then
+    break
+  fi
+  if [ "$_sshdev_attempt" -ge {{INSTALL_ATTEMPTS}} ]; then
+    break
+  fi
+  _sshdev_attempt=$(( _sshdev_attempt + 1 ))
+  printf 'SSHDEV:RETRY=%s\n' "install attempt $_sshdev_attempt"
+  REPAIR_TREES
+done
+]==]
+
+---Swap the uploaded config in and install the plugins (once per profile).
+---
+---Two integrity guards protect a profile from being marked ready in a broken
+---state: incomplete plugin trees are repaired before (and between) install
+---passes (`repair_trees`), and a config that cannot load fails the install
+---instead of being pinned as ready (`nvim --headless` exits 0 when init.lua
+---raises -- it only prints E5113).
+M.commit = table.concat({
+  [==[
 set -eu
 ROOT='{{ROOT}}'
 NP='{{NP}}'
@@ -454,6 +507,12 @@ printf 'SSHDEV:PHASE=install\n'
 rm -rf "$NP/nvim-config"
 mv "$STAGING/nvim-config" "$NP/nvim-config"
 rm -rf "$STAGING"
+# staging copies abandoned by earlier attempts whose client died before this
+# script could swap them in would pile up next to nvim-config forever
+for _sshdev_stale in "$NP"/.staging-*; do
+  [ -e "$_sshdev_stale" ] || continue
+  rm -rf "$_sshdev_stale"
+done
 printf '%s\n' "$HASH" > "$NP/config-hash"
 
 export XDG_CONFIG_HOME="$NP"
@@ -464,26 +523,18 @@ export NVIM_APPNAME=nvim-config
 export SSHDEV_REMOTE=1
 export SSHDEV_NVIM_PROFILE="$NP"
 
-# A failed or interrupted previous install can leave a plugin directory whose
-# worktree is incomplete (e.g. `git clone --no-checkout` that never got its
-# `checkout`, or files removed by a killed process). vim.pack decides
-# "installed" from the directory + the lockfile entry only, so it would reuse
-# that tree forever and the plugin's `require()` fails at every startup.
-# Drop incomplete trees here; the lockfile installs them again below.
 PACK_OPT="$NP/xdg/share/nvim-config/site/pack/core/opt"
-if [ -d "$PACK_OPT" ] && command -v git >/dev/null 2>&1; then
-  for d in "$PACK_OPT"/*; do
-    [ -d "$d" ] || continue
-    if [ ! -d "$d/.git" ] \
-      || git -C "$d" status --porcelain --untracked-files=no 2>/dev/null | grep -q '^ D'; then
-      rm -rf "$d"
-    fi
-  done
-fi
 
-INSTALL_LOG="$NP/.install.log"
-INSTALL_RC=0
-"$BIN" --headless{{INSTALL_CMDS}} +qa! >"$INSTALL_LOG" 2>&1 || INSTALL_RC=$?
+]==],
+  M.repair_trees,
+  [==[
+
+# leftover trees of an aborted pass would make vim.pack skip them forever
+REPAIR_TREES
+
+]==],
+  M.install_headless,
+  [==[
 if [ "$INSTALL_RC" -ne 0 ]; then
   printf 'SSHDEV:ERROR=install\n'
   tail -n 40 "$INSTALL_LOG" 2>/dev/null || true
@@ -504,7 +555,8 @@ fi
 printf '%s\n' "$HASH" > "$NP/.ready"
 printf 'SSHDEV:NP=installed\n'
 RELEASE_LOCK
-]==]
+]==],
+})
 
 ---Start the detached remote server in the workspace.
 M.start = [==[
@@ -889,6 +941,8 @@ M._templates = {
   ensure = M.ensure,
   prepare = M.prepare,
   commit = M.commit,
+  repair_trees = M.repair_trees,
+  install_headless = M.install_headless,
   start = M.start,
   status = M.status,
   stop = M.stop,

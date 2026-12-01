@@ -683,6 +683,7 @@ local function render_all()
     LOCK_WAIT = '120',
     FORCE = '0',
     INSTALL_CMDS = " -c 'Lazy! restore'",
+    INSTALL_ATTEMPTS = '3',
     RPORT = '23456',
     SESSION = layout.session_file,
     RESTORE = '1',
@@ -841,12 +842,15 @@ T.describe('remote scripts: commit (lock, staging swap, install)', function()
   ok(commit:find('> "$NP/.ready"', 1, true) ~= nil, 'ready marker written last')
   ok(commit:find('FORCE', 1, true) ~= nil, 'force reinstall supported')
   ok(commit:find("'" .. layout.config_hash .. "'", 1, true) ~= nil, 'config hash embedded')
-  -- interrupted installs leave half-checked-out plugin trees: remove them
+  -- interrupted installs leave half-checked-out plugin trees: the embedded
+  -- repair fragment (behaviour tested separately against real git trees)
+  -- runs before the first pass and between retries
   ok(commit:find('PACK_OPT="$NP/xdg/share/nvim-config/site/pack/core/opt"', 1, true) ~= nil,
     'plugin tree path known')
-  ok(commit:find('git -C "$d" status --porcelain --untracked-files=no', 1, true) ~= nil,
-    'incomplete worktrees are detected')
-  ok(commit:find('rm -rf "$d"', 1, true) ~= nil, 'incomplete plugin trees are removed')
+  ok(commit:find(Scripts.repair_trees, 1, true) ~= nil, 'the repair fragment is embedded')
+  ok(commit:find('REPAIR_TREES\n', 1, true) ~= nil, 'incomplete plugin trees are repaired before installing')
+  ok(commit:find('_sshdev_attempt', 1, true) ~= nil, 'the install is retried when vim.pack hits its own cap')
+  ok(commit:find('_async\\.lua:[0-9]+: timeout', 1, true) ~= nil, 'only the async-cap signature retries')
   -- nvim exits 0 on init.lua errors: the install must inspect its output
   ok(commit:find('INSTALL_LOG="$NP/.install.log"', 1, true) ~= nil, 'install output captured')
   ok(commit:find('>"$INSTALL_LOG" 2>&1', 1, true) ~= nil, 'install output redirected')
@@ -917,6 +921,213 @@ T.describe('remote scripts: sh -n syntax check', function()
     eq(res.code, 0, ('sh -n %s failed: %s'):format(name, tostring(res.stderr)))
   end
   Util.rmrf(dir)
+end)
+
+T.describe('remote scripts: repair_trees drops plugin trees an aborted install left', function()
+  if vim.fn.executable('sh') ~= 1 or vim.fn.executable('git') ~= 1 then
+    print('  SKIP: needs POSIX sh + git')
+    return
+  end
+  ok(Scripts.repair_trees ~= nil, 'repair_trees fragment exists')
+  if Scripts.repair_trees == nil then
+    return
+  end
+
+  local base = vim.fs.abspath('tests/.tmp/repair-trees')
+  Util.rmrf(base)
+  local git = vim.fn.exepath('git')
+  local function git_run(cwd, args)
+    local cmd = { git }
+    vim.list_extend(cmd, args)
+    return vim.system(cmd, { cwd = cwd, text = true }):wait()
+  end
+
+  local src = vim.fs.joinpath(base, 'src')
+  local opt = vim.fs.joinpath(base, 'opt')
+  write_file(vim.fs.joinpath(src, 'lua/x/init.lua'), 'return 1\n')
+  write_file(vim.fs.joinpath(src, 'README'), 'hi\n')
+  eq(git_run(src, { 'init', '-q' }).code, 0, 'git init')
+  eq(git_run(src, { 'add', '-A' }).code, 0, 'git add')
+  eq(git_run(src, { '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x' }).code, 0, 'git commit')
+
+  Util.mkdir_p(opt)
+  -- (1) vim.pack aborted before its `git checkout`: only .git, STAGED deletions
+  eq(git_run(base, { 'clone', '-q', '--no-checkout', src, vim.fs.joinpath(opt, 'aborted') }).code, 0,
+    'no-checkout clone')
+  -- (2) a complete tree must survive untouched
+  eq(git_run(base, { 'clone', '-q', src, vim.fs.joinpath(opt, 'complete') }).code, 0, 'complete clone')
+  -- (3) the shape the old check already handled: checkout done, files deleted
+  eq(git_run(base, { 'clone', '-q', src, vim.fs.joinpath(opt, 'deleted') }).code, 0, 'clone then delete')
+  vim.fn.delete(vim.fs.joinpath(opt, 'deleted', 'lua', 'x', 'init.lua'))
+  -- (4) killed so early that .git never appeared
+  Util.mkdir_p(vim.fs.joinpath(opt, 'nogit', 'lua'))
+
+  local script = vim.fs.joinpath(base, 'repair.sh')
+  write_file(script, table.concat({
+    'set -eu',
+    'PACK_OPT=' .. vim.fn.shellescape(opt),
+    Scripts.repair_trees,
+    'REPAIR_TREES',
+    'ls "$PACK_OPT"',
+    '',
+  }, '\n'))
+  local res = vim.system({ 'sh', script }, { text = true }):wait()
+  eq(res.code, 0, 'repair fragment runs: ' .. tostring(res.stderr))
+  local left = res.stdout
+  ok(left:find('complete', 1, true) ~= nil, 'a complete tree is kept')
+  not_ok(left:find('aborted', 1, true) ~= nil, 'a tree aborted before checkout (staged deletions) is removed')
+  not_ok(left:find('deleted', 1, true) ~= nil, 'a tree with deleted files is removed')
+  not_ok(left:find('nogit', 1, true) ~= nil, 'a tree without .git is removed')
+  Util.rmrf(base)
+end)
+
+T.describe('remote scripts: commit end to end (repair, staging sweep, ready)', function()
+  if vim.fn.executable('sh') ~= 1 or vim.fn.executable('git') ~= 1 then
+    print('  SKIP: needs POSIX sh + git')
+    return
+  end
+  local base = vim.fs.abspath('tests/.tmp/commit-e2e')
+  Util.rmrf(base)
+  local root = vim.fs.joinpath(base, 'root')
+  local np = vim.fs.joinpath(root, 'nvim-profiles', '--me--v0.12.4--deadbeef--')
+  local staging = vim.fs.joinpath(np, '.staging-tok')
+  local stale = vim.fs.joinpath(np, '.staging-abandoned')
+  local hash = 'deadbeefdeadbeef'
+  local opt = vim.fs.joinpath(np, 'xdg/share/nvim-config/site/pack/core/opt')
+  local bin = vim.fs.joinpath(base, 'fake-nvim')
+
+  write_file(vim.fs.joinpath(staging, 'nvim-config/init.lua'), '-- test config\n')
+  write_file(vim.fs.joinpath(stale, 'nvim-config/leftover'), 'junk\n')
+  write_file(bin, '#!/bin/sh\nexit 0\n')
+  vim.fn.setfperm(bin, 'rwxr-xr-x')
+
+  -- a plugin tree an aborted vim.pack pass left behind: .git only
+  local git = vim.fn.exepath('git')
+  local function git_run(cwd, args)
+    local cmd = { git }
+    vim.list_extend(cmd, args)
+    return vim.system(cmd, { cwd = cwd, text = true }):wait()
+  end
+  local src = vim.fs.joinpath(base, 'src')
+  write_file(vim.fs.joinpath(src, 'lua/x/init.lua'), 'return 1\n')
+  eq(git_run(src, { 'init', '-q' }).code, 0, 'git init')
+  eq(git_run(src, { 'add', '-A' }).code, 0, 'git add')
+  eq(git_run(src, { '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x' }).code, 0, 'git commit')
+  eq(git_run(base, { 'clone', '-q', '--no-checkout', src, vim.fs.joinpath(opt, 'aborted') }).code, 0,
+    'no-checkout clone')
+
+  local script = vim.fs.joinpath(base, 'commit.sh')
+  write_file(script, Util.render(Scripts.commit, {
+    ROOT = root,
+    NP = np,
+    STAGING = staging,
+    BIN = bin,
+    HASH = hash,
+    LOCK_WAIT = '5',
+    FORCE = '0',
+    INSTALL_CMDS = '',
+    INSTALL_ATTEMPTS = '3',
+  }))
+  local res = vim.system({ 'sh', script }, { text = true }):wait()
+  eq(res.code, 0, 'commit runs: ' .. tostring(res.stdout) .. tostring(res.stderr))
+  ok(res.stdout:find('SSHDEV:NP=installed', 1, true) ~= nil, 'the profile is marked installed')
+  eq(vim.fn.readfile(vim.fs.joinpath(np, '.ready'))[1], hash, '.ready holds the config hash')
+  eq(vim.fn.filereadable(vim.fs.joinpath(np, 'nvim-config/init.lua')), 1, 'the staged config was swapped in')
+  not_ok(vim.fn.isdirectory(vim.fs.joinpath(staging)) == 1, 'the used staging dir is gone')
+  not_ok(vim.fn.isdirectory(stale) == 1, 'a staging dir abandoned by a dead client is swept')
+  not_ok(vim.fn.isdirectory(vim.fs.joinpath(opt, 'aborted')) == 1, 'the aborted plugin tree is repaired')
+  Util.rmrf(base)
+end)
+
+T.describe("remote scripts: headless install retries vim.pack's 120s abort", function()
+  if vim.fn.executable('sh') ~= 1 then
+    print('  SKIP: no POSIX sh in PATH')
+    return
+  end
+  ok(Scripts.install_headless ~= nil, 'install_headless fragment exists')
+  if Scripts.install_headless == nil then
+    return
+  end
+
+  local base = vim.fs.abspath('tests/.tmp/install-retry')
+  Util.rmrf(base)
+  local np = vim.fs.joinpath(base, 'np')
+  local bin = vim.fs.joinpath(base, 'fake-nvim')
+  local runs = vim.fs.joinpath(base, 'runs')
+  Util.mkdir_p(np)
+
+  ---A fake nvim: prints `body` on the first `times` runs, then "ok".
+  local function stub(body, times)
+    write_file(bin, table.concat({
+      '#!/bin/sh',
+      'n=$(cat ' .. vim.fn.shellescape(runs) .. ' 2>/dev/null || echo 0)',
+      'n=$(( n + 1 ))',
+      'echo "$n" > ' .. vim.fn.shellescape(runs),
+      'if [ "$n" -le ' .. tostring(times) .. ' ]; then',
+      'printf \'%s\\n\' ' .. vim.fn.shellescape(body),
+      'else',
+      'printf \'ok\\n\'',
+      'fi',
+      '',
+    }, '\n'))
+    vim.fn.setfperm(bin, 'rwxr-xr-x')
+  end
+
+  local function install(attempts)
+    local script = vim.fs.joinpath(base, 'run.sh')
+    write_file(script, table.concat({
+      'set -eu',
+      'NP=' .. vim.fn.shellescape(np),
+      'BIN=' .. vim.fn.shellescape(bin),
+      'PACK_OPT=' .. vim.fn.shellescape(vim.fs.joinpath(np, 'pack')),
+      Scripts.repair_trees,
+      Util.render(Scripts.install_headless, {
+        INSTALL_CMDS = '',
+        INSTALL_ATTEMPTS = tostring(attempts),
+      }),
+      'printf \'RC=%s\\n\' "$INSTALL_RC"',
+      'printf \'RUNS=%s\\n\' "$(cat ' .. vim.fn.shellescape(runs) .. ' 2>/dev/null || echo 0)"',
+      'printf \'LOGHAS=%s\\n\' "$(grep -c "_async\\.lua" "$NP/.install.log" 2>/dev/null || echo 0)"',
+      '',
+    }, '\n'))
+    return vim.system({ 'sh', script }, { text = true }):wait()
+  end
+
+  local function reset()
+    vim.fn.delete(runs)
+    vim.fn.delete(vim.fs.joinpath(np, '.install.log'))
+  end
+
+  local ASYNC_TIMEOUT = 'E5113: Lua chunk: .../vim/_async.lua:53: timeout'
+  local HARD_ERROR = 'E5113: Lua chunk: .../lua/plugins.lua:233: module nvim-treesitter not found'
+
+  -- a slow link: the first pass hits the cap, the retry finishes the install
+  reset()
+  stub(ASYNC_TIMEOUT, 2)
+  local res = install(3)
+  eq(res.code, 0, 'retry run exits 0: ' .. tostring(res.stderr))
+  ok(res.stdout:find('RUNS=3', 1, true) ~= nil, 'three passes: ' .. res.stdout)
+  ok(res.stdout:find('RC=0', 1, true) ~= nil, 'the final pass succeeded')
+  ok(res.stdout:find('SSHDEV:RETRY=', 1, true) ~= nil, 'a retry is reported')
+
+  -- a real config error must NOT be retried (same behaviour as before)
+  reset()
+  stub(HARD_ERROR, 9)
+  res = install(3)
+  ok(res.stdout:find('RUNS=1', 1, true) ~= nil, 'a non-timeout error is not retried: ' .. res.stdout)
+
+  -- the cap is respected and the timeout stays visible for the error branch
+  reset()
+  stub(ASYNC_TIMEOUT, 9)
+  res = install(2)
+  ok(res.stdout:find('RUNS=2', 1, true) ~= nil, 'attempts are capped: ' .. res.stdout)
+  ok(res.stdout:find('LOGHAS=[1-9]') ~= nil, 'the timed-out log is kept for reporting')
+
+  reset()
+  stub(ASYNC_TIMEOUT, 9)
+  res = install(1)
+  ok(res.stdout:find('RUNS=1', 1, true) ~= nil, 'attempts=1 disables the retry: ' .. res.stdout)
+  Util.rmrf(base)
 end)
 
 T.describe('remote scripts: listing executes against a fixture tree', function()

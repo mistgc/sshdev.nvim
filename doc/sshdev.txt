@@ -765,7 +765,10 @@ timeouts ~
 	Seconds: `ssh` per command, `download` for the nvim release,
 	`install` for the headless plugin install, `attach` for the tunnel
 	and RPC, and `lock` for waiting on another client that is
-	bootstrapping the same nvim profile.
+	bootstrapping the same nvim profile. `install` bounds how long
+	sshdev waits for the whole install; it cannot extend `vim.pack`'s
+	own per-pass limit (see |sshdev-troubleshooting|), which is why an
+	aborted pass is retried.
 
 ==============================================================================
 TROUBLESHOOTING					*sshdev-troubleshooting*
@@ -785,6 +788,15 @@ the remote server log is `<workspace-profile>/server.log`.
   helper is writable under stdpath("cache").
 - Slow FIRST connect -- the nvim release and all plugins are downloaded
   once per remote + config content. Subsequent workspaces reuse the profile.
+- First connect fails with `E5113: Lua chunk: .../_async.lua:53: timeout`
+  (or, afterwards, `module '<plugin>' not found`) -- a `vim.pack` config can
+  fail on a slow link: nvim caps ONE install pass at 120s (`_async.lua`'s
+  `max_timeout`), which `timeouts.install` cannot raise, and the stopped pass
+  leaves plugin trees with no checked-out files. sshdev detects that exact
+  signature, removes the incomplete trees and runs the install again (up to 3
+  passes, contiguously part of the same connect). If it still fails, the
+  profile stays un-ready and `:SshDevConnect!` retries from where it stopped;
+  nothing is pinned as `.ready` while `require()` of a plugin fails.
 - The network dropped and the screen froze -- the reconnect proxy is
   rebuilding the tunnel (terminal title: "reconnecting…"); the session on the
   remote host is untouched. If the remote server itself stopped the local UI
