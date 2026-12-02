@@ -794,7 +794,7 @@ the port-forwarding document).
 | `auth` | `'auto'` | auth mode (see §6) |
 | `proxy` | nil | proxy URL used **on the remote** for the nvim download |
 | `download_mirror` | GitHub releases | base URL for nvim downloads |
-| `install_commands` | `{}` | extra ex-commands after the headless install (e.g. `'Lazy! restore'`) |
+| `headless_commands` | `{}` | extra ex-commands appended to the headless bootstrap run (e.g. `'Lazy! sync'`) |
 | `excludes` | `{ '.git', '.github' }` | upload-exclude globs; part of the content hash |
 | `remote_path_prepend` | `{ '~/.cargo/bin', '~/.local/bin', '~/bin' }` | directories prepended to the remote PATH of the server and every remote script; only existing dirs are added, `{}` disables |
 | `session` / `restore_session` | `true` / `true` | session save / restore switches |

@@ -729,6 +729,15 @@ Stop old servers before upgrading (`:SshDevStop`, or `kill` the remote nvim);
 they are not adopted by the new layout. Old profile directories can be removed
 with `rm -rf <remote_root>/--*` once you no longer need them.
 
+## Renamed option: `install_commands` → `headless_commands`
+
+Breaking rename, and deliberately **without an alias**: the old
+`install_commands` key is now ignored silently. Its meaning is unchanged:
+extra ex-commands appended to the headless bootstrap run, after your config is
+sourced. Rename the key; nothing else follows: the nvim profile identity comes
+from the uploaded config content, so no profile is rebuilt and no plugins are
+reinstalled.
+
 ## Configuration
 
 All options (see `:h sshdev-setup`):
@@ -756,7 +765,7 @@ require('sshdev').setup({
   nvim_version = 'auto',     -- "auto" | "v0.12.6" | "nightly" | "stable"
   proxy = 'socks5://127.0.0.1:1080',   -- used on the remote host
   download_mirror = 'https://github.com/neovim/neovim/releases/download',
-  install_commands = { 'Lazy! restore' },
+  headless_commands = { 'Lazy! restore' },
   excludes = { '.git', '.github' },
 
   remote_path_prepend = { '~/.cargo/bin', '~/.local/bin', '~/bin' },
@@ -776,8 +785,8 @@ Notes:
   (`v0.12.6` etc.; dev builds fall back to `nightly` with a warning).
 - `proxy` applies to the **remote** nvim download — the common case for
   GitHub-restricted networks. Set `download_mirror` for a mirror.
-- `install_commands` run after your uploaded `init` is sourced during the
-  headless install run.
+- `headless_commands` are extra ex-commands appended to the headless
+  bootstrap run, after your uploaded `init` is sourced (e.g. `Lazy! sync`).
 - `excludes` are globbed against config-relative paths and are part of the
   content hash: changing them creates a new nvim profile (a one-time install).
 - `remote_path_prepend` is the remote PATH for the server and every remote

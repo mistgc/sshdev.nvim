@@ -107,9 +107,9 @@ M.defaults = {
   ---Base URL for nvim release downloads (change to a mirror if needed).
   download_mirror = 'https://github.com/neovim/neovim/releases/download',
 
-  ---Extra headless ex-commands to run when bootstrapping plugins on the
-  ---remote, e.g. { "Lazy! restore" } (lazy.nvim) or { "PackerSync" }.
-  install_commands = {},
+  ---Extra ex-commands appended to the headless bootstrap run (after your
+  ---config is sourced), e.g. { "Lazy! sync" } (lazy.nvim) or { "PackerSync" }.
+  headless_commands = {},
 
   ---Globs of files to exclude from the config upload.
   excludes = { '.git', '.github' },
@@ -355,12 +355,12 @@ function M.validate(cfg)
   if type(cfg.download_mirror) ~= 'string' or cfg.download_mirror == '' then
     return 'setup: "download_mirror" must be a URL string'
   end
-  if not is_list_of_strings(cfg.install_commands) then
-    return 'setup: "install_commands" must be a list of ex-command strings'
+  if not is_list_of_strings(cfg.headless_commands) then
+    return 'setup: "headless_commands" must be a list of ex-command strings'
   end
-  for _, c in ipairs(cfg.install_commands) do
+  for _, c in ipairs(cfg.headless_commands) do
     if c:find('[\r\n]') then
-      return 'setup: "install_commands" entries must not contain newlines'
+      return 'setup: "headless_commands" entries must not contain newlines'
     end
   end
   if not is_list_of_strings(cfg.excludes) then

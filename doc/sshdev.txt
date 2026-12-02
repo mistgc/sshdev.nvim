@@ -635,7 +635,8 @@ moved to `<remote_root>/nvim-bins/<version>/` when the asset matches (no
 re-download), and an old `session.vim` is copied into the new workspace profile
 on first connect. Old plugin trees are not migrated (one fresh install); stop
 old servers before upgrading. Old profile directories can be removed once no
-longer needed.
+longer needed. `install_commands` was renamed to `headless_commands` (breaking,
+no alias: the old key is ignored).
 
 ==============================================================================
 SETUP							*sshdev-setup* *sshdev-setup()*
@@ -659,7 +660,7 @@ Setup with defaults (all keys optional): >
 	  nvim_version = 'auto',       -- "auto" | "v0.12.6" | "nightly" | "stable"
 	  proxy = 'http://127.0.0.1:7890',
 	  download_mirror = 'https://github.com/neovim/neovim/releases/download',
-	  install_commands = { 'Lazy! restore' },
+	  headless_commands = { 'Lazy! restore' },
 	  excludes = { '.git', '.github' },
 	  remote_path_prepend = { '~/.cargo/bin', '~/.local/bin', '~/bin' },
 	  attach = 'auto',             -- "auto" | "terminal" | "connect" | "command"
@@ -697,9 +698,9 @@ nvim_version ~
 proxy / download_mirror ~
 	Both apply to the nvim download ON THE REMOTE host.
 
-install_commands ~
-	Extra ex-commands for the headless install run (after your config is
-	sourced), e.g. { "Lazy! restore" }.
+headless_commands ~
+	Extra ex-commands appended to the headless bootstrap run (after your
+	config is sourced), e.g. { "Lazy! sync" }.
 
 excludes ~
 	Globs matched against paths relative to your config root. They are

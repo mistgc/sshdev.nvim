@@ -367,7 +367,7 @@ local INSTALL_ATTEMPTS = 3
 function M.commit_profile(cfg, parsed, layout, opts)
   opts = opts or {}
   local extra = ''
-  for _, c in ipairs(cfg.install_commands or {}) do
+  for _, c in ipairs(cfg.headless_commands or {}) do
     extra = extra .. ' -c ' .. Util.shquote(c)
   end
   local script = Util.render(Scripts.commit, {

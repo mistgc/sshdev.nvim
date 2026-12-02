@@ -289,6 +289,25 @@ T.describe('config deprecated aliases', function()
   eq(Config.build({ force_sync = true }).force_sync, nil)
 end)
 
+T.describe('config headless_commands', function()
+  eq(Config.build({ headless_commands = { 'Lazy! sync' } }).headless_commands, { 'Lazy! sync' })
+  -- BREAKING rename: the old `install_commands` has no alias, it is ignored
+  local old = Config.build({ install_commands = { 'Lazy! sync' } })
+  eq(old.headless_commands, {})
+  eq(old.install_commands, { 'Lazy! sync' })
+end)
+
+T.describe('bootstrap wiring: headless_commands', function()
+  local f = io.open(REPO_ROOT .. '/lua/sshdev/bootstrap.lua', 'r')
+  ok(f ~= nil, 'bootstrap.lua readable')
+  if f then
+    local src = f:read('*a')
+    f:close()
+    ok(src:find('cfg.headless_commands', 1, true) ~= nil, 'list becomes -c commands')
+    ok(src:find('cfg.install_commands', 1, true) == nil, 'the renamed key is the only one read')
+  end
+end)
+
 T.describe('config nvim_profile / workspace_profile', function()
   eq(Config.build({ nvim_profile = 'auto' }).nvim_profile, 'auto')
   local key = '--DESKTOP-1--v0.12.6--1a2b3c4d--'
@@ -314,7 +333,7 @@ T.describe('config validation: rejects', function()
     { { nvim_version = '' }, 'nvim_version empty' },
     { { nvim_version = '../x' }, 'nvim_version traversal' },
     { { ssh_args = { '-i', 3 } }, 'ssh_args mixed' },
-    { { install_commands = { 'ok', 'has\nnewline' } }, 'install_commands newline' },
+    { { headless_commands = { 'ok', 'has\nnewline' } }, 'headless_commands newline' },
     { { excludes = { 'ok', 5 } }, 'excludes mixed' },
     { { timeouts = { ssh = 0 } }, 'zero timeout' },
     { { timeouts = { lock = 0 } }, 'zero lock timeout' },
@@ -2825,7 +2844,7 @@ T.describe('remote scripts: bootstrap round trip (simulated remote)', function()
   ok(log:find('NVIM_APPNAME=nvim-config', 1, true) ~= nil, 'appname nvim-config')
   ok(log:find('SSHDEV_NVIM_PROFILE=' .. layout.nvim_profile, 1, true) ~= nil, 'nvim profile exported')
   ok(log:find('SSHDEV_REMOTE=1', 1, true) ~= nil, 'remote marker exported')
-  ok(log:find('sshdev-fake', 1, true) ~= nil, 'install_commands ran')
+  ok(log:find('sshdev-fake', 1, true) ~= nil, 'headless_commands ran')
 
   -- 5. ensure now reports the finished profile
   local _, kv2 = run('ensure')
