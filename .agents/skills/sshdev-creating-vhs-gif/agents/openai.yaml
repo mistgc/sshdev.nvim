@@ -1,0 +1,3 @@
+interface:
+  display_name: "SSHDev VHS GIF"
+  short_description: "Create and record sshdev.nvim demo GIFs with VHS"
