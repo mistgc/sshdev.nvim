@@ -503,7 +503,8 @@ back into `server.pid`, i.e. they *adopt* a running server).
   same `lbase` (UI, tunnel, control, admin), probes them for collisions, and
   writes a `ui-proxy-<token>.ready` marker once its listener is bound. The
   plugin then waits for the *control* forward and validates the server with a
-  real RPC handshake before issuing `:connect`. § 8.6 has the state machine.
+  real RPC handshake before issuing `:connect`. [ui-proxy.md](ui-proxy.md)
+  has the state machine and relay details.
 
 ### 7.4 Session persistence
 
@@ -705,49 +706,15 @@ UI client --:connect--> 127.0.0.1:<lport>
                      remote nvim --headless --listen 127.0.0.1:<rport>
 ```
 
-The UI proxy owns the ssh tunnel and the UI's channel is its listening
+The UI proxy owns the ssh tunnel, and the UI's channel is its listening
 socket, which never closes. It is a transparent msgpack-RPC relay: bytes from
-the UI are forwarded upstream and vice versa. Two things are not transparent:
+the UI are forwarded upstream and vice versa. Its two protocol exceptions are
+that `nvim_ui_attach`/`nvim_set_client_info` are replayed on a new upstream,
+and `nvim_input`/`nvim_paste` are dropped while the link is down.
 
-1. `nvim_ui_attach` (and `nvim_set_client_info`) are **captured** from the UI
-   stream and replayed on every new upstream connection. The remote server
-   sees a fresh UI attach and sends a full screen; the local UI just receives
-   a normal redraw on its unchanged channel.
-2. `nvim_input`/`nvim_paste` are dropped while the upstream is down, so a
-   key typed against a frozen screen cannot execute minutes later.
-
-**State machine.**
-
-| Event | Action |
-| --- | --- |
-| startup | bind `lport` (write the plugin's readiness marker), spawn the ssh tunnel, connect the upstream forward |
-| upstream EOF, ssh process still alive | the remote server closed the UI channel (`:q`, `:detach`, crash): close the UI channel so the local UI exits; stop the tunnel |
-| upstream EOF, ssh process died | network drop: keep the UI channel open, retry the tunnel/upstream with exponential backoff (1 s → 30 s), resend the captured attach once connected |
-| tunnel bind failure on the first attempt | the plugin's port guess collided: exit so the plugin retries with a different port block |
-| ssh auth failure | cannot prompt from the relay: exit, the local UI exits; the next connect asks again |
-| UI channel EOF | the local UI went away: stop the tunnel and exit, reaping the detached local nvim server (`parent_pid`) so no headless orphan is left |
-| admin port connection | the plugin is tearing the relay down on purpose: stop the tunnel and exit without reaping the parent |
-
-**Companions.** The relay's tunnel also forwards the RPC control channel
-(§ 8.4) on a second local port. The local nvim server — headless after
-`:connect` but still alive — runs a small keeper that notices the dead control
-channel, re-opens it when the relay's tunnel is back, re-pushes `env.txt` and
-re-applies `forward.txt`, then echoes `[sshdev] reconnected to …` into the
-attached remote UI. The reader is § 8.4; the keeper lives in
-`session.lua:start_control_keeper`.
-
-**Limits.** Detection is bounded by ssh's own keepalives
-(`ServerAliveInterval=15`, `ServerAliveCountMax=3` → up to 45 s); a reset
-connection is detected immediately. Only the link is rebuilt: if the remote
-server itself stopped, the local UI exits (there is nothing to reconnect to).
-The `terminal` strategy has its own UI client and is not supervised.
-`reconnect = false` restores the direct `:connect` behaviour.
-
-**Local artifacts.** One `ui-proxy-<token>.log` and, during startup, a
-`ui-proxy-<token>.ready` marker under `stdpath('cache')/sshdev/`; the log is
-reported when the relay cannot start. Ports come from
-`Util.local_port(dest, workspace_key)` and are probed for collisions; a
-successful start logs the four ports (UI, tunnel, control, admin).
+The full design — the startup sequence, port block, relay framing rules,
+reconnect state machine, control-channel keeper and failure modes — is in
+[ui-proxy.md](ui-proxy.md).
 
 The UI proxy is not the net proxy: it carries the local UI's msgpack-RPC
 stream, never outbound HTTP/SOCKS traffic.

@@ -226,7 +226,8 @@ All of this lives on the **remote** host, under `remote_root`
 | Document | Contents |
 | --- | --- |
 | [`doc/sshdev.txt`](doc/sshdev.txt) (`:help sshdev`) | Complete commands, options, workflows and troubleshooting. |
-| [`docs/remote-connection.md`](docs/remote-connection.md) | Connection pipeline, profiles, auth, attach, UI proxy and net proxy. |
+| [`docs/remote-connection.md`](docs/remote-connection.md) | Connection pipeline, profiles, auth, attach and net proxy. |
+| [`docs/ui-proxy.md`](docs/ui-proxy.md) | Why reconnect needs a local relay, plus its RPC routing, state machine and limits. |
 | [`docs/port-forwarding.md`](docs/port-forwarding.md) | `forward.txt` format, lifecycle, rollback and troubleshooting. |
 | [`docs/environment.md`](docs/environment.md) | `env.txt` format, runtime injection and security notes. |
 | `:checkhealth sshdev` | Verify local and remote prerequisites. |

@@ -95,7 +95,7 @@ UI proxy instead (`lua/sshdev/ui_proxy.lua`, `scripts/ui_proxy.lua`),
 which spawns the same `ssh -N -L` argv plus the control forward and rebuilds
 it on a network drop. The forwards described in this document are a
 *separate* tunnel and are re-applied by the control keeper after a reconnect
-(see [remote-connection.md](remote-connection.md) §8.6).
+(see [ui-proxy.md](ui-proxy.md) §7).
 
 The returned handle:
 
@@ -178,7 +178,7 @@ the UI (see [remote-connection.md](remote-connection.md) §4 and §8).
   survive, and the remote server keeps running.
 - With `reconnect = true`, a network drop kills this forwards tunnel too; the
   control keeper re-opens the channel through the relay's rebuilt tunnel and
-  re-applies `forward.txt` automatically (remote-connection.md §8.6).
+  re-applies `forward.txt` automatically (see [ui-proxy.md](ui-proxy.md) §7).
 - `:SshDevStop`: explicitly kills the tunnel (plus the control channel
   and user forwards) and `SIGTERM`s the remote server (saving the
   session).
