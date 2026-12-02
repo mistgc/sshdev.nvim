@@ -61,7 +61,24 @@ function M.check()
     vim.health.info('no destination configured yet: :SshDevConnect opens the picker, or set setup({ host = "user@host" })')
   end
   if cfg.proxy then
-    vim.health.ok(('download proxy: %s (applies to nvim downloads ON THE REMOTE)'):format(cfg.proxy))
+    local ProxyFwd = require('sshdev.proxy_forward')
+    local mode = ProxyFwd.mode(cfg)
+    if mode == 'tunnel' then
+      vim.health.ok(('proxy: %s -- client-local, exposed on the remote loopback through an '
+        .. 'ssh -R forward (proxy_remote_port = %s)'):format(
+        cfg.proxy,
+        tostring(cfg.proxy_remote_port)
+      ))
+      if vim.fn.executable('ssh') == 1 then
+        vim.health.info('the reverse forward needs no sshd change: it listens on the remote loopback only')
+      end
+    elseif mode == 'direct' then
+      vim.health.ok(('proxy: %s -- used as-is on the remote (not tunnelled from this machine)')
+        :format(cfg.proxy))
+    end
+    if mode ~= 'off' and cfg.proxy_env == false then
+      vim.health.info('proxy env: not injected (proxy_env = false); set the variables in env.txt')
+    end
   end
   if cfg.nvim_version ~= 'auto' then
     vim.health.info(('nvim_version pinned to %q'):format(cfg.nvim_version))

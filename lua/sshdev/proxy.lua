@@ -145,9 +145,10 @@ end
 ---@param ports table
 ---@param rport integer
 ---@param env table|nil
+---@param reverse table[]|nil reverse forwards { rport, host, port }
 ---@return table? handle
 ---@return string? err
-local function start_on_ports(cfg, parsed, ports, rport, env)
+local function start_on_ports(cfg, parsed, ports, rport, env, reverse)
   local root = Util.plugin_root()
   if not root then
     return nil, 'cannot locate the sshdev.nvim plugin directory'
@@ -183,7 +184,10 @@ local function start_on_ports(cfg, parsed, ports, rport, env)
     -- that spawned this proxy; the proxy reaps it when the session really
     -- ends, so a headless orphan never survives the UI
     parent_pid = vim.fn.getpid(),
-    ssh_argv = Ssh.proxy_tunnel_args(cfg, parsed, ports.tunnel, ports.control, rport),
+    -- the tunnelled client proxy rides on this tunnel: scripts/ui_proxy.lua
+    -- rebuilds the whole argv after a network drop, so the reverse forward
+    -- comes back with the UI instead of dying with a separate ssh process
+    ssh_argv = Ssh.proxy_tunnel_args(cfg, parsed, ports.tunnel, ports.control, rport, reverse),
     log = log,
     ready = ready,
     token = token,
@@ -286,11 +290,12 @@ end
 ---@param cfg table
 ---@param parsed table
 ---@param rport integer remote nvim listen port
----@param opts table|nil { key = workspace profile key }
+---@param opts table|nil { key = workspace profile key, reverse = reverse forwards }
 ---@return table? handle
 ---@return string? err
 function M.start(cfg, parsed, rport, opts)
   opts = opts or {}
+  local reverse = opts.reverse
   local env, eerr = proxy_env(cfg, parsed)
   if eerr then
     return nil, eerr
@@ -302,7 +307,7 @@ function M.start(cfg, parsed, rport, opts)
     if not ports then
       return nil, perr
     end
-    local handle, err = start_on_ports(cfg, parsed, ports, rport, env)
+    local handle, err = start_on_ports(cfg, parsed, ports, rport, env, reverse)
     if handle then
       Util.log(
         'reconnect proxy ready: UI 127.0.0.1:%d, tunnel %d, control %d, admin %d',

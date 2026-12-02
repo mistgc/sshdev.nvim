@@ -18,6 +18,7 @@
 ---                             <remote_root>/workspace-profiles/<workspace-key>/
 
 local Keys = require('sshdev.keys')
+local ProxyFwd = require('sshdev.proxy_forward') -- pure: URL parsing only
 local Util = require('sshdev.util')
 
 ---List type check: vim.islist (0.11+) with the older tbl_islist fallback.
@@ -100,9 +101,43 @@ M.defaults = {
   ---  "nightly" / "stable"
   nvim_version = 'auto',
 
-  ---Proxy URL used ON THE REMOTE when downloading nvim
-  ---(http://... or socks5://...). Set when the remote cannot reach GitHub.
+  ---Proxy URL to use for outbound connections (http://..., https://...,
+  ---socks5://..., socks5h://...).
+  ---
+  ---Usually a proxy running on THIS machine (Clash/mihomo, v2ray, ...) bound
+  ---to 127.0.0.1. A loopback address means nothing on the remote host, so
+  ---sshdev exposes the proxy there with `ssh -R` and points the remote's
+  ---http_proxy/https_proxy/all_proxy at the tunnel (see `proxy_forward`).
+  ---A proxy the remote can reach on its own (e.g. http://10.0.0.5:7890) is
+  ---used as-is instead, like before.
   proxy = nil,
+
+  ---How `proxy` is applied:
+  ---  "auto"  (default) tunnel a loopback proxy (the client machine case),
+  ---          use a non-loopback one as-is on the remote
+  ---  true    always tunnel it from this machine
+  ---  false   never tunnel it: the URL is passed to the remote unchanged
+  ---          (only the nvim download uses it)
+  ---The tunnel is an `ssh -R` reverse forward to the remote's loopback, so
+  ---no sshd/GatewayPorts change is needed and nothing is exposed beyond the
+  ---remote host itself.
+  proxy_forward = 'auto',
+
+  ---Remote loopback port for that reverse forward:
+  ---  "auto"    derive it from the destination + workspace (stable across
+  ---            reconnects, in 20000-39999)
+  ---  1-65535   pin it; a busy port falls through to the next free one
+  proxy_remote_port = 'auto',
+
+  ---Export http_proxy/https_proxy/all_proxy (and the upper-case spellings)
+  ---into every remote script and into the running remote server. false keeps
+  ---the tunnel alone, for a config that sets its own proxy variables in
+  ---env.txt. An explicit value in env.txt always wins over the injected one.
+  proxy_env = true,
+
+  ---NO_PROXY for the injected variables: remote-local services must not be
+  ---routed through the client.
+  proxy_no_proxy = 'localhost,127.0.0.1,::1',
 
   ---Base URL for nvim release downloads (change to a mirror if needed).
   download_mirror = 'https://github.com/neovim/neovim/releases/download',
@@ -345,12 +380,28 @@ function M.validate(cfg)
     return 'setup: "nvim_version" must be a safe release tag (letters, digits, ".", "_", "-")'
   end
   if cfg.proxy ~= nil then
-    if type(cfg.proxy) ~= 'string' or cfg.proxy == '' then
-      return 'setup: "proxy" must be a URL string like "http://host:port"'
+    local _, perr = ProxyFwd.parse_url(cfg.proxy)
+    if perr then
+      return 'setup: "proxy" ' .. perr
     end
-    if not cfg.proxy:match('^[%w%+%.%-]+://[%w%.%-_:]+:%d+$') then
-      return 'setup: "proxy" must look like "http://host:port" or "socks5://host:port"'
+  end
+  if not vim.tbl_contains({ 'auto', true, false }, cfg.proxy_forward) then
+    return 'setup: "proxy_forward" must be "auto", true or false'
+  end
+  if cfg.proxy_remote_port ~= 'auto' then
+    local p = cfg.proxy_remote_port
+    if type(p) ~= 'number' or p < 1 or p > 65535 or p % 1 ~= 0 then
+      return 'setup: "proxy_remote_port" must be "auto" or a port number 1-65535'
     end
+  end
+  if type(cfg.proxy_env) ~= 'boolean' then
+    return 'setup: "proxy_env" must be a boolean'
+  end
+  if type(cfg.proxy_no_proxy) ~= 'string' then
+    return 'setup: "proxy_no_proxy" must be a string'
+  end
+  if cfg.proxy_no_proxy:find('[%z\r\n]') then
+    return 'setup: "proxy_no_proxy" must not contain newlines or NUL'
   end
   if type(cfg.download_mirror) ~= 'string' or cfg.download_mirror == '' then
     return 'setup: "download_mirror" must be a URL string'

@@ -15,6 +15,7 @@ local Bootstrap = require('sshdev.bootstrap')
 local Ssh = require('sshdev.ssh')
 local Forward = require('sshdev.forward')
 local Env = require('sshdev.env')
+local ProxyFwd = require('sshdev.proxy_forward')
 local History = require('sshdev.history')
 local Picker = require('sshdev.picker')
 local Session = require('sshdev.session')
@@ -279,6 +280,11 @@ T.describe('config defaults (nvim profile + workspace profile)', function()
   eq(cfg.workspace_profile, nil)
   eq(cfg.nvim_profile, 'auto')
   eq(cfg.timeouts.lock, 120)
+  eq(cfg.proxy, nil)
+  eq(cfg.proxy_forward, 'auto')
+  eq(cfg.proxy_remote_port, 'auto')
+  eq(cfg.proxy_env, true)
+  eq(cfg.proxy_no_proxy, 'localhost,127.0.0.1,::1')
 end)
 
 T.describe('config deprecated aliases', function()
@@ -330,6 +336,15 @@ T.describe('config validation: rejects', function()
     { { workspace = '' }, 'workspace empty' },
     { { workspace = 'a\tb' }, 'workspace tab' },
     { { proxy = 'http://noslash' }, 'proxy missing port' },
+    { { proxy = '127.0.0.1:7890' }, 'proxy missing scheme' },
+    { { proxy = 'ftp://127.0.0.1:21' }, 'proxy unsupported scheme' },
+    { { proxy = 'http://127.0.0.1:7890/path' }, 'proxy with a path' },
+    { { proxy = "http://127.0.0.1:7890'" }, 'proxy with a quote' },
+    { { proxy_forward = 'yes' }, 'proxy_forward type' },
+    { { proxy_remote_port = 0 }, 'proxy_remote_port range' },
+    { { proxy_remote_port = 'auto!' }, 'proxy_remote_port value' },
+    { { proxy_env = 'yes' }, 'proxy_env type' },
+    { { proxy_no_proxy = 7 }, 'proxy_no_proxy type' },
     { { nvim_version = '' }, 'nvim_version empty' },
     { { nvim_version = '../x' }, 'nvim_version traversal' },
     { { ssh_args = { '-i', 3 } }, 'ssh_args mixed' },
@@ -1782,6 +1797,23 @@ T.describe('ssh.script_prologue: env exports first, then the PATH augmentation',
   ok(export_at ~= nil, 'the env.txt PATH is exported')
   ok(augment_at ~= nil and export_at < augment_at,
     'the augmentation is applied on top of the env.txt PATH')
+
+  -- the tunnelled client proxy: injected FIRST, env.txt overrides it
+  local pcfg = Config.build({ proxy = 'http://127.0.0.1:7890' })
+  local pinfo = assert(ProxyFwd.parse_url(pcfg.proxy))
+  ProxyFwd.set_active({
+    rport = 23123,
+    client_port = 7890,
+    url = ProxyFwd.remote_url('http', 23123),
+    vars = ProxyFwd.env_vars(pcfg, pinfo, 23123),
+  }, parsed)
+  Env.set_active({ http_proxy = 'http://from-envtxt:1' }, parsed)
+  local withproxy = Ssh.script_prologue(cfg, parsed)
+  local injected_at = withproxy:find("export http_proxy='http://127.0.0.1:23123'", 1, true)
+  local override_at = withproxy:find("export http_proxy='http://from-envtxt:1'", 1, true)
+  ok(injected_at ~= nil, 'the tunnelled proxy is exported')
+  ok(injected_at < override_at, 'an explicit env.txt value is exported after the injected one')
+  ProxyFwd.clear()
   Env.clear()
 end)
 
@@ -2963,6 +2995,211 @@ T.describe('ssh.tunnel_args: session + proxy tunnels', function()
   eq(fwd[1], '127.0.0.1:41001:127.0.0.1:50001')
   eq(fwd[2], '127.0.0.1:41002:127.0.0.1:50001')
   eq(pargs[#pargs], 'me@host', 'destination stays last with two forwards')
+end)
+
+T.describe('proxy_forward.parse_url: client-local proxy URLs', function()
+  local info, err = ProxyFwd.parse_url('http://127.0.0.1:7890')
+  eq(err, nil)
+  eq(info.scheme, 'http')
+  eq(info.host, '127.0.0.1')
+  eq(info.port, 7890)
+  eq(info.loopback, true, 'a loopback proxy is unreachable from the remote host')
+  eq(ProxyFwd.parse_url('http://localhost:7890').loopback, true)
+  eq(ProxyFwd.parse_url('socks5://127.0.0.1:1080').loopback, true)
+  eq(ProxyFwd.parse_url('https://[::1]:7890').loopback, true)
+  eq(ProxyFwd.parse_url('http://10.0.0.5:7890').loopback, false,
+    'a LAN proxy is reachable from the remote on its own')
+  eq(ProxyFwd.parse_url('http://proxy.example.com:3128/').host, 'proxy.example.com',
+    'a trailing slash is tolerated')
+  eq(ProxyFwd.parse_url('socks5h://user:pass@127.0.0.1:1080').userinfo, 'user:pass')
+
+  local bad = {
+    { 'http://noslash', 'missing port' },
+    { '127.0.0.1:7890', 'missing scheme' },
+    { 'ftp://127.0.0.1:21', 'unsupported scheme' },
+    { 'http://127.0.0.1:7890/some/path', 'path' },
+    { "http://127.0.0.1:7890'", 'quote' },
+    { 'http://127.0.0.1:99999', 'port out of range' },
+    { 42, 'type' },
+    { '', 'empty' },
+  }
+  for _, case in ipairs(bad) do
+    local i, e = ProxyFwd.parse_url(case[1])
+    eq(i, nil, ('proxy URL rejected: %s'):format(case[2]))
+    ok(e ~= nil, 'with a user-facing message')
+  end
+end)
+
+T.describe('proxy_forward.mode: tunnel vs direct vs off', function()
+  eq(ProxyFwd.mode(Config.build({})), 'off')
+  eq(ProxyFwd.mode(Config.build({ proxy = 'http://127.0.0.1:7890' })), 'tunnel',
+    'a loopback proxy is tunnelled from this machine')
+  eq(ProxyFwd.mode(Config.build({ proxy = 'http://10.0.0.5:7890' })), 'direct',
+    'a remote-reachable proxy keeps the old download-only behaviour')
+  eq(ProxyFwd.mode(Config.build({ proxy = 'http://10.0.0.5:7890', proxy_forward = true })), 'tunnel')
+  eq(ProxyFwd.mode(Config.build({ proxy = 'http://127.0.0.1:7890', proxy_forward = false })), 'direct')
+
+  eq(ProxyFwd.direct_url(Config.build({ proxy = 'http://127.0.0.1:7890' })), '',
+    'a client loopback URL is never handed to the remote')
+  eq(ProxyFwd.direct_url(Config.build({ proxy = 'http://10.0.0.5:7890' })), 'http://10.0.0.5:7890')
+  eq(ProxyFwd.direct_url(Config.build({})), '')
+end)
+
+T.describe('proxy_forward.env_vars: what the remote tools read', function()
+  local cfg = Config.build({ proxy = 'http://127.0.0.1:7890' })
+  local info = assert(ProxyFwd.parse_url(cfg.proxy))
+  eq(ProxyFwd.remote_url('http', 23123), 'http://127.0.0.1:23123')
+  eq(ProxyFwd.remote_url('socks5', 23123), 'socks5h://127.0.0.1:23123',
+    'name resolution happens at the client, which owns the proxy')
+
+  local vars = ProxyFwd.env_vars(cfg, info, 23123)
+  eq(vars.http_proxy, 'http://127.0.0.1:23123')
+  eq(vars.https_proxy, vars.http_proxy)
+  eq(vars.all_proxy, vars.http_proxy)
+  eq(vars.HTTP_PROXY, vars.http_proxy, 'the upper-case spelling is set too')
+  eq(vars.HTTPS_PROXY, vars.http_proxy)
+  eq(vars.no_proxy, 'localhost,127.0.0.1,::1', 'remote-local services bypass the tunnel')
+  eq(vars.NO_PROXY, vars.no_proxy)
+
+  local socks = ProxyFwd.env_vars(cfg, assert(ProxyFwd.parse_url('socks5://127.0.0.1:1080')), 23124)
+  eq(socks.all_proxy, 'socks5h://127.0.0.1:23124')
+  eq(socks.http_proxy, nil, 'a socks proxy does not claim to be an HTTP proxy')
+
+  local off = ProxyFwd.env_vars(
+    Config.build({ proxy = 'http://127.0.0.1:7890', proxy_no_proxy = '' }), info, 23123)
+  eq(off.no_proxy, nil, 'an empty proxy_no_proxy injects nothing')
+end)
+
+T.describe('proxy_forward.candidates: deterministic remote ports', function()
+  local parsed = Util.parse_dest('me@host')
+  local layout = { workspace_profile_key = '--h--home-me-app--' }
+  local cfg = Config.build({ proxy = 'http://127.0.0.1:7890' })
+  local list = ProxyFwd.candidates(cfg, parsed, layout)
+  eq(#list, 5, 'a busy remote port falls through to the next candidate')
+  eq(list[1], Util.proxy_remote_port(parsed.dest, layout.workspace_profile_key))
+  ok(list[1] >= 20000 and list[1] < 40000, 'the derived port stays in the tunnel range')
+  eq(ProxyFwd.candidates(cfg, parsed, layout)[1], list[1], 'stable across calls')
+  eq(list[2], list[1] + 1)
+  local pinned = ProxyFwd.candidates(
+    Config.build({ proxy = 'http://127.0.0.1:7890', proxy_remote_port = 33445 }), parsed, layout)
+  eq(pinned[1], 33445, 'an explicit proxy_remote_port wins')
+end)
+
+T.describe('proxy_forward: active env, script prefix, reverse specs', function()
+  local parsed = Util.parse_dest('me@host:2222')
+  local cfg = Config.build({ proxy = 'http://127.0.0.1:7890' })
+  ProxyFwd.clear()
+  eq(ProxyFwd.script_prefix(parsed), '', 'nothing injected without a tunnel')
+  eq(ProxyFwd.reverse_specs(parsed), nil)
+
+  local info = assert(ProxyFwd.parse_url(cfg.proxy))
+  ProxyFwd.set_active({
+    rport = 23123,
+    client_port = 7890,
+    url = ProxyFwd.remote_url('http', 23123),
+    vars = ProxyFwd.env_vars(cfg, info, 23123),
+  }, parsed)
+  local prefix = ProxyFwd.script_prefix(parsed)
+  ok(prefix:find("export http_proxy='http://127.0.0.1:23123'", 1, true) ~= nil, 'exported')
+  ok(prefix:find('export NO_PROXY=', 1, true) ~= nil, 'both spellings')
+  eq(ProxyFwd.script_prefix(Util.parse_dest('me@other:2222')), '', 'keyed by destination')
+
+  local reverse = ProxyFwd.reverse_specs(parsed)
+  eq(#reverse, 1)
+  eq(reverse[1].rport, 23123)
+  eq(reverse[1].port, 7890, 'the forward points at the CLIENT proxy port')
+  eq(reverse[1].host, '127.0.0.1')
+
+  local line = ProxyFwd.status_line(nil, cfg)
+  ok(line ~= nil and line:find('carried by the session tunnel', 1, true) ~= nil,
+    'the status names the owner of the forward')
+
+  -- proxy_env = false: tunnel only, the workspace sets its own variables
+  ProxyFwd.set_active({
+    rport = 23123,
+    client_port = 7890,
+    url = ProxyFwd.remote_url('http', 23123),
+    vars = {},
+    env = false,
+  }, parsed)
+  eq(ProxyFwd.script_prefix(parsed), '')
+  eq(#ProxyFwd.reverse_specs(parsed), 1, 'the tunnel itself is still handed over')
+  ProxyFwd.clear()
+  eq(ProxyFwd.status_line(nil, cfg), nil)
+end)
+
+T.describe('ssh reverse forwards: the client proxy on the remote', function()
+  local cfg = Config.build({})
+  local parsed = { dest = 'me@host', user = 'me', host = 'host' }
+  local reverse = { { rport = 23123, host = '127.0.0.1', port = 7890 } }
+
+  local function flags(args, flag)
+    local out = {}
+    for i, a in ipairs(args) do
+      if a == flag then
+        out[#out + 1] = args[i + 1]
+      end
+    end
+    return out
+  end
+
+  local args = Ssh.tunnel_args(cfg, parsed, 40001, 50001, nil, reverse)
+  eq(#flags(args, '-L'), 1, 'the UI stream forward is untouched')
+  local rev = flags(args, '-R')
+  eq(#rev, 1)
+  eq(rev[1], '127.0.0.1:23123:127.0.0.1:7890')
+  eq(args[#args], 'me@host', 'destination stays last')
+
+  local pargs = Ssh.proxy_tunnel_args(cfg, parsed, 41001, 41002, 50001, reverse)
+  eq(#flags(pargs, '-L'), 2)
+  eq(#flags(pargs, '-R'), 1,
+    'the reconnect proxy rebuilds the reverse forward together with the UI tunnel')
+  ok(vim.tbl_contains(pargs, 'ExitOnForwardFailure=yes'))
+
+  local no_reverse = Ssh.tunnel_args(cfg, parsed, 40001, 50001)
+  eq(#flags(no_reverse, '-R'), 0, 'no reverse forward without a tunnelled proxy')
+
+  local fargs = Ssh.proxy_forward_args(cfg, parsed, 23123, 7890)
+  ok(vim.tbl_contains(fargs, '-v'), 'ssh reports the -R verdict at debug level')
+  ok(vim.tbl_contains(fargs, '-N'))
+  eq(#flags(fargs, '-L'), 0, 'the bootstrap forward is reverse-only')
+  eq(flags(fargs, '-R')[1], '127.0.0.1:23123:127.0.0.1:7890')
+  ok(vim.tbl_contains(fargs, 'ExitOnForwardFailure=yes'),
+    'a busy remote port fails instead of half-working')
+  eq(fargs[#fargs], 'me@host')
+end)
+
+T.describe('proxy wiring: bootstrap, handover, push, stop', function()
+  local function source(rel)
+    local f = io.open(REPO_ROOT .. '/' .. rel, 'r')
+    ok(f ~= nil, rel .. ' readable')
+    if not f then
+      return ''
+    end
+    local text = f:read('*a')
+    f:close()
+    return text
+  end
+
+  local boot = source('lua/sshdev/bootstrap.lua')
+  ok(boot:find('ProxyFwd.direct_url(cfg)', 1, true) ~= nil,
+    'only a remote-reachable URL reaches the download script')
+  ok(boot:find('cfg.proxy and', 1, true) == nil,
+    'the client loopback URL is never embedded in the remote download script')
+
+  local sess = source('lua/sshdev/session.lua')
+  ok(sess:find('start_proxy_forward(cfg, parsed, layout)', 1, true) ~= nil,
+    'the bootstrap forward opens before ensure/install')
+  ok(sess:find('release_proxy_forward(parsed)', 1, true) ~= nil,
+    'and is handed over to the long-lived tunnel')
+  ok(sess:find('ProxyFwd.push(state.control, parsed)', 1, true) ~= nil,
+    'a running server gets the variables through the control channel')
+  ok(sess:find('ProxyFwd.clear()', 1, true) ~= nil, 'stop/teardown forget the proxy')
+
+  local proxy = source('lua/sshdev/proxy.lua')
+  ok(proxy:find('ports.tunnel, ports.control, rport, reverse', 1, true) ~= nil,
+    'the proxy tunnel argv carries the reverse forward')
+  ok(proxy:find('reverse = reverse', 1, true) ~= nil)
 end)
 
 T.describe('proxy_proto: msgpack framing', function()

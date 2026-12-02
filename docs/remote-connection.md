@@ -35,6 +35,15 @@ keeps the UI's RPC channel open across network drops (§ 8.6):
 UI client --:connect--> 127.0.0.1:<lport>  [relay]  <-- ssh -L ui + control --> remote
 ```
 
+When `proxy` names a proxy on the CLIENT (`proxy_forward` auto/tunnel, § 8.7)
+the same tunnel also carries a REVERSE forward, so the remote reaches the
+client's proxy through its own loopback:
+
+```text
+remote 127.0.0.1:<proxy_port> --ssh -R--> 127.0.0.1:7890 (client proxy)
+remote http_proxy=https://... = http://127.0.0.1:<proxy_port>
+```
+
 Key design decisions:
 
 | Decision | Rationale |
@@ -152,7 +161,8 @@ flowchart TD
     B --> C["resolve_dest + (password mode) ask for the password first"]
     C --> D["Bootstrap.probe: ssh sh -s probe<br/>$HOME / SYS / MACHINE; auto mode falls back to a password on rejection"]
     D --> E["resolve_version + Layout.build<br/>(nvim profile / workspace profile paths)"]
-    E --> F["Bootstrap.ensure: ensure the nvim binary<br/>(mirror/proxy download), read profile/server state"]
+    E --> PXF["ProxyFwd.start: ssh -N -R<br/>client proxy → remote loopback<br/>(skipped in direct/off mode)"]
+    PXF --> F["Bootstrap.ensure: ensure the nvim binary<br/>(mirror/proxy download), read profile/server state"]
     F --> G{"Server already running?"}
     G -->|"yes"| T["run_attach (fast path)"]
     G -->|"no"| H{"Bootstrap needed?<br/>.ready ≠ config hash"}
@@ -191,7 +201,9 @@ Step by step (source: `lua/sshdev/session.lua`):
    falls back to `nightly` with a warning. `Layout.build` then derives
    every remote path and the deterministic ports.
 5. **Bootstrap.ensure** — makes sure the versioned nvim binary exists
-   (downloaded via `download_mirror` / `proxy` with curl, unpacked with
+   (downloaded via `download_mirror` / `proxy` with curl — a client-side
+   proxy is first exposed on the remote's loopback by the `ssh -R` forward
+   opened right before this step (§ 8.7) — unpacked with
    tar into `nvim-bins/<version>/` when needed) and **read-only** reports
    profile and server state (`NP_EXISTS`, `NP_READY_HASH`, `SERVER`,
    `PID`, `ADDR`, `SESSION`…). Unsupported CPU/OS, missing curl/tar and a
@@ -737,6 +749,52 @@ reported when the relay cannot start. Ports come from
 `Util.local_port(dest, workspace_key)` and are probed for collisions; a
 successful start logs the four ports (UI, tunnel, control, admin).
 
+### 8.7 The client proxy (`proxy`, `proxy_forward`)
+
+**Why.** The common proxy is a desktop tool bound to the *client's*
+`127.0.0.1:7890`. That address is meaningless on the remote host, so a
+`proxy` URL with a loopback host is carried over the ssh connection instead
+of being handed to the remote as-is.
+
+**Shape.** Two owners, handed over in the middle of the connect flow:
+
+```text
+bootstrap (before Bootstrap.ensure)          session (from run_attach)
+  ssh -N -R 127.0.0.1:<p>:127.0.0.1:7890       the long-lived tunnel gains -R
+  detached, `-v`, exit-on-forward-failure      (reconnect proxy's argv, or the
+  killed right before the handover             plain session tunnel)
+```
+
+`<p>` comes from `Util.proxy_remote_port(dest, workspace_key)`
+(20000–39999, `proxy_remote_port` pins it) and is **stable**, so the proxy
+URL written into the remote's environment stays valid when the forward is
+rebuilt after a network drop. A busy remote port falls through to the next
+candidate (`ProxyFwd.candidates`, 5 tries); the verdict comes from ssh's own
+`-v` output (`remote forward success` / `remote port forwarding failed`),
+because a reverse forward has no other positive signal.
+
+**Variables.** `ProxyFwd.env_vars()` produces `http_proxy`, `https_proxy`,
+`all_proxy` (+ upper-case) pointing at `http://127.0.0.1:<p>`, and
+`no_proxy`/`NO_PROXY` from `proxy_no_proxy` (default
+`localhost,127.0.0.1,::1`). A socks proxy sets `all_proxy` only, written as
+`socks5h://` so names are resolved on the client.
+
+**Injection points.**
+
+| Point | Mechanism |
+| --- | --- |
+| every remote script (download, install, server start) | `Ssh.script_prologue` prefixes `export http_proxy=…`, **before** the `env.txt` exports so an explicit `http_proxy=` in `env.txt` wins |
+| a running server | `ProxyFwd.push` → `nvim_exec_lua` on the control channel, setting `vim.env` (and unsetting the keys that are gone) |
+| direct mode | `Bootstrap.ensure` passes the URL to the download script's `$PROXY` as before; no tunnel, no variables |
+
+**Failure handling.** A missing client-side proxy is harmless (ssh binds the
+reverse port regardless). A failed `-R` is retried on the next port; auth
+failures stop the retries. When the handover tunnel fails to come up the
+bootstrap forward is restarted, so the remote keeps a working URL. Push
+verification happens on the *server* side: the push chunk opens a TCP
+connection to `127.0.0.1:<p>` and warns in the attached UI when the tunnel is
+down.
+
 ---
 
 ## 9. Commands and the Lua API
@@ -792,7 +850,11 @@ the port-forwarding document).
 | `ssh_bin` / `scp_bin` | `'ssh'` / `'scp'` | binaries |
 | `ssh_args` | `{}` | appended to every ssh/scp invocation |
 | `auth` | `'auto'` | auth mode (see §6) |
-| `proxy` | nil | proxy URL used **on the remote** for the nvim download |
+| `proxy` | nil | proxy URL of a proxy on the CLIENT; a loopback host is tunnelled to the remote (§8.7) |
+| `proxy_forward` | `'auto'` | `'auto'` (tunnel a loopback proxy) / `true` / `false` (never tunnel; URL used as-is on the remote) |
+| `proxy_remote_port` | `'auto'` | remote loopback port of the reverse forward: `'auto'` (derived, 20000–39999) or a number |
+| `proxy_env` | `true` | export `http_proxy`/`https_proxy`/`all_proxy`/`no_proxy` into remote scripts and the server |
+| `proxy_no_proxy` | `'localhost,127.0.0.1,::1'` | `no_proxy` value for the injected variables |
 | `download_mirror` | GitHub releases | base URL for nvim downloads |
 | `headless_commands` | `{}` | extra ex-commands appended to the headless bootstrap run (e.g. `'Lazy! sync'`) |
 | `excludes` | `{ '.git', '.github' }` | upload-exclude globs; part of the content hash |
@@ -821,6 +883,8 @@ the port-forwarding document).
 | tunnel is up but RPC never answers | remote `AllowTcpForwarding no`, firewall | make sure sshd allows TCP forwarding |
 | the process ends right after `:connect` | the address was written `tcp://host:port` | use a bare `host:port` (§8.2) |
 | nvim exits when the network blips | `reconnect = false`, or the channel was attached outside the relay | leave `reconnect` enabled (§8.6); a direct `:connect` channel exits the UI client on EOF by design |
+| remote downloads/LSP installs cannot reach the internet although a proxy is configured | the proxy is not tunnelled (`proxy_forward = false`, or the URL host is not loopback) | use `http://127.0.0.1:<port>` and leave `proxy_forward = 'auto'`; `:checkhealth sshdev` reports the mode |
+| the remote has `http_proxy` but connections fail after a long drop | `reconnect = false`: the forward died with the tunnel | reconnect (or leave `reconnect` enabled, which rebuilds the `-R` with the UI tunnel) |
 | the screen is frozen after the network came back | the relay is rebuilding the tunnel; the title says "reconnecting…" | wait (ssh may take up to 45 s to notice a dead link); `:SshDevLog` + `stdpath('cache')/sshdev/proxy-*.log` show the attempts |
 | the local nvim exited during a drop | the remote server itself stopped (or auth failed) — the relay only rebuilds the link | reconnect normally with `:SshDevConnect`; the session is restored from `session.vim` |
 | the second workspace connects suspiciously fast | normal: the nvim profile is reused by content hash | confirm via `:SshDevLog` that no install phase ran |
@@ -840,6 +904,7 @@ the remote `<workspace-profile>/server.log`, `:checkhealth sshdev`.
 | `lua/sshdev/config.lua` | defaults, merging, validation |
 | `lua/sshdev/session.lua` | connect pipeline orchestration, attach strategies, reconnect proxy attach path, control channel + keeper (env/PATH pushes, forward replay), teardown |
 | `lua/sshdev/proxy.lua` | starts/stops the local reconnect relay, picks its ports, waits for readiness |
+| `lua/sshdev/proxy_forward.lua` | client proxy URL parsing, the `ssh -R` bootstrap forward + port candidates, the injected proxy variables (script prefix + runtime push) |
 | `lua/sshdev/proxy_proto.lua` | pure msgpack framing + UI-event helpers used by the relay |
 | `scripts/ui_proxy.lua` | the standalone reconnect relay (transparent RPC relay + ssh tunnel owner) |
 | `lua/sshdev/layout.lua` | two-level profile path derivation (pure functions) |

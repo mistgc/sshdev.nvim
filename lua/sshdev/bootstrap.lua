@@ -22,6 +22,7 @@
 local Auth = require('sshdev.auth')
 local Env = require('sshdev.env')
 local Layout = require('sshdev.layout')
+local ProxyFwd = require('sshdev.proxy_forward')
 local Scripts = require('sshdev.remote_scripts')
 local Ssh = require('sshdev.ssh')
 local Util = require('sshdev.util')
@@ -170,7 +171,7 @@ function M.ensure(cfg, parsed, layout, probe)
     ROOT = Util.shsafe(layout.root, 'remote root'),
     VERSION = Util.shsafe(layout.nvim_version, 'nvim version'),
     MIRROR = Util.shsafe(cfg.download_mirror, 'download mirror'),
-    PROXY = cfg.proxy and Util.shsafe(cfg.proxy, 'proxy') or '',
+    PROXY = Util.shsafe(ProxyFwd.direct_url(cfg), 'proxy'),
     NP = Util.shsafe(layout.nvim_profile, 'nvim profile dir'),
     AUTO_NP = Util.shsafe(auto_np, 'auto nvim profile dir'),
     WS_PROFILE = Util.shsafe(layout.workspace_profile, 'workspace profile dir'),

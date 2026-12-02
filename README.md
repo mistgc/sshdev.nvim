@@ -48,7 +48,8 @@ The state on the remote host is split into two independent levels:
 
 1. **Installs a Neovim release matching your local version** under
    `<remote_root>/nvim-bins/<nvim-version>/` (Linux x86_64/arm64, macOS
-   arm64/x86_64; downloads via an optional **proxy** or mirror). The profile
+   arm64/x86_64; downloads via an optional **proxy** or mirror; a proxy on
+   your own machine is tunnelled to the server). The profile
    links to it with `nvim-bin -> ../../nvim-bins/<nvim-version>`.
 2. **Uploads your `stdpath("config")`** into the nvim profile and runs a
    headless install **once per config content hash**, so your plugin manager
@@ -99,7 +100,7 @@ With `lazy.nvim`:
       host = 'me@myhost',              -- default destination
       remotes = { work = 'me@work.example.com:2222' },
       workspace = '~/src/app',         -- default remote project dir
-      proxy = 'http://127.0.0.1:7890', -- used ON THE REMOTE for downloads
+      proxy = 'http://127.0.0.1:7890', -- a proxy on THIS machine (tunnelled over ssh)
     })
   end,
 }
@@ -303,6 +304,58 @@ Common failures:
 | the forwards did not come back after a network drop | wait for the reconnect proxy (terminal title shows "reconnecting…"); the control keeper re-applies them once the tunnel is back. If the remote server itself stopped they will not come back |
 
 Full implementation notes: [docs/port-forwarding.md](docs/port-forwarding.md).
+
+### Client-side proxy (`proxy`)
+
+`proxy` is the proxy **on your machine**, usually a desktop proxy tool bound
+to loopback:
+
+```lua
+require('sshdev').setup({ proxy = 'http://127.0.0.1:7890' })
+```
+
+A loopback address means nothing on the server, so sshdev carries the proxy
+over the ssh connection with a reverse forward:
+
+```text
+client:  proxy 127.0.0.1:7890  ◄── ssh -R 127.0.0.1:<rport> ───  remote
+                                                                   ▲
+              http_proxy = https_proxy = all_proxy = http://127.0.0.1:<rport>
+```
+
+- The remote listener is bound on the **server's loopback only** — no sshd
+  config (`GatewayPorts`), no port exposed beyond that host.
+- `<rport>` is derived from the destination + workspace (20000‑39999) and
+  therefore stable across reconnects; a busy port falls through to the next
+  one. Pin it with `proxy_remote_port = 7890` if you prefer.
+- Consumers: the nvim download and the headless plugin install, every remote
+  script sshdev runs, and the remote **server** (plus its `:terminal`, jobs
+  and LSP installers). `http_proxy`, `https_proxy`, `all_proxy` and the
+  upper-case spellings are set; `no_proxy` (`proxy_no_proxy`, default
+  `localhost,127.0.0.1,::1`) keeps remote-local services direct. A
+  `socks5://` proxy sets `all_proxy` (written as `socks5h://`, so names are
+  resolved on the client) — that is what curl/git read.
+- Precedence: an explicit `http_proxy=...` line in the workspace's `env.txt`
+  wins over the injected value (in a running server too).
+- The forward lives on the session's long-lived tunnel, so with
+  `reconnect = true` a network drop rebuilds it together with the UI tunnel.
+  A proxy that is **not running** at connect time is harmless: ssh binds the
+  reverse port anyway and traffic starts flowing as soon as the proxy does.
+- `proxy_forward = false` keeps the URL untunnelled (used only for the nvim
+  download); `proxy_forward = true` tunnels a proxy whose URL is not
+  loopback. `proxy_env = false` creates the tunnel but leaves the variables
+  to `env.txt` (see `:SshDevEnv`).
+
+Verify from the attached session:
+
+```vim
+:echo $http_proxy          " -> http://127.0.0.1:<rport>
+:terminal curl -sS https://api.github.com   " through the client's proxy
+```
+
+`:SshDevStatus` prints the tunnel (`client proxy: ... -> remote
+127.0.0.1:<rport>`), and a server whose tunnel is gone warns once the
+control channel reconnects.
 
 ### Environment variables (`:SshDevEnv`)
 
@@ -763,7 +816,11 @@ require('sshdev').setup({
   remote_root = '~/.sshdev.nvim',
 
   nvim_version = 'auto',     -- "auto" | "v0.12.6" | "nightly" | "stable"
-  proxy = 'socks5://127.0.0.1:1080',   -- used on the remote host
+  proxy = 'http://127.0.0.1:7890',     -- a proxy running on THIS machine
+  proxy_forward = 'auto',    -- "auto" | true | false (tunnel it from here)
+  proxy_remote_port = 'auto',-- remote loopback port of the reverse forward
+  proxy_env = true,          -- export http_proxy/... on the remote
+  proxy_no_proxy = 'localhost,127.0.0.1,::1',
   download_mirror = 'https://github.com/neovim/neovim/releases/download',
   headless_commands = { 'Lazy! restore' },
   excludes = { '.git', '.github' },
@@ -783,8 +840,15 @@ Notes:
 
 - `nvim_version = 'auto'` installs the release matching your local nvim
   (`v0.12.6` etc.; dev builds fall back to `nightly` with a warning).
-- `proxy` applies to the **remote** nvim download — the common case for
-  GitHub-restricted networks. Set `download_mirror` for a mirror.
+- `proxy` names a proxy **on your own machine** (Clash/mihomo, v2ray, a
+  corporate proxy, ...). A loopback URL is tunnelled to the server with
+  `ssh -R`, and the remote's `http_proxy`/`https_proxy`/`all_proxy` are
+  pointed at that tunnel — so the nvim download, the plugin install, the
+  server's LSP/`:terminal` children and every remote script use it. A
+  non-loopback URL is assumed to be reachable from the server and is used
+  as-is (the old download-only behaviour). See
+  [Client-side proxy](#client-side-proxy-proxy). `download_mirror` is the
+  fallback for GitHub-restricted networks.
 - `headless_commands` are extra ex-commands appended to the headless
   bootstrap run, after your uploaded `init` is sourced (e.g. `Lazy! sync`).
 - `excludes` are globbed against config-relative paths and are part of the
