@@ -1,0 +1,93 @@
+name: Config Integration
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  config:
+    name: config.nvim (Neovim stable)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CONFIG_REPO: https://github.com/mistgc/config.nvim
+      SSHDEV_REPO: https://github.com/mistgc/sshdev.nvim
+      XDG_CONFIG_HOME: ${{ runner.temp }}/xdg/config
+      XDG_DATA_HOME: ${{ runner.temp }}/xdg/data
+      XDG_STATE_HOME: ${{ runner.temp }}/xdg/state
+      XDG_CACHE_HOME: ${{ runner.temp }}/xdg/cache
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
+
+      - name: Require Neovim >= 0.12
+        run: |
+          nvim --version | head -n 1
+          nvim --headless -u NONE \
+            -c 'lua assert(vim.fn.has("nvim-0.12") == 1, "sshdev.nvim needs Neovim >= 0.12")' \
+            -c 'quitall!'
+
+      - name: Check out config.nvim
+        run: |
+          mkdir -p "$XDG_CONFIG_HOME"
+          git clone --depth=1 "$CONFIG_REPO" "$XDG_CONFIG_HOME/nvim"
+
+      - name: Compute config lock hash
+        id: lock
+        run: |
+          echo "hash=$(sha256sum "$XDG_CONFIG_HOME/nvim/nvim-pack-lock.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore config.nvim plugin cache
+        id: pack-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.XDG_DATA_HOME }}/nvim/site/pack
+          key: nvim-pack-${{ runner.os }}-${{ steps.lock.outputs.hash }}
+
+      - name: Install this checkout as config.nvim's sshdev.nvim pack
+        run: |
+          plug_dir="$XDG_DATA_HOME/nvim/site/pack/core/opt"
+          rm -rf "$plug_dir/sshdev.nvim"
+          mkdir -p "$plug_dir/sshdev.nvim"
+          cp -a "$GITHUB_WORKSPACE/." "$plug_dir/sshdev.nvim/"
+          # vim.pack records each plugin's source; keep it identical to the
+          # URL in config.nvim so the existing plugin is reused, not replaced.
+          git -C "$plug_dir/sshdev.nvim" remote set-url origin "$SSHDEV_REPO"
+
+      - name: Install config.nvim plugins
+        run: nvim --headless -c 'quitall!'
+
+      - name: Save config.nvim plugin cache
+        if: steps.pack-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.XDG_DATA_HOME }}/nvim/site/pack
+          key: ${{ steps.pack-cache.outputs.cache-primary-key }}
+
+      - name: Smoke-test the plugin under config.nvim
+        env:
+          SSHDEV_PLUGIN_ROOT: ${{ github.workspace }}
+        run: |
+          nvim --headless \
+            -c 'luafile tests/config_smoke.lua' \
+            -c 'lua if vim.g.sshdev_smoke_ok ~= true then os.exit(1) end' \
+            -c 'quitall!'
+
+      - name: Unit tests
+        run: nvim --clean --headless -l tests/run.lua
+
+      - name: Load-check every lua module
+        run: nvim --clean --headless -l tests/loadcheck.lua
