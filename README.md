@@ -3,6 +3,8 @@
 Edit remote projects with **your local Neovim config**, through SSH, with a
 persistent remote server and session restore.
 
+![sshdev.nvim demo: connect to a remote workspace, edit a file there, then reconnect and restore the session](assets/demo.gif)
+
 ![How sshdev.nvim works](assets/how-it-works.svg)
 
 ```
