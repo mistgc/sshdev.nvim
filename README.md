@@ -5,7 +5,13 @@ persistent remote server and session restore.
 
 ## Demo
 
-![sshdev.nvim demo: connect to a remote workspace, edit a file, quit, reconnect and restore the session](assets/demo.gif)
+| Connect, edit, and restore a remote session | `net_proxy` tunnelled over `ssh -R` |
+| :---: | :---: |
+| <img src="assets/demo.gif" alt="sshdev.nvim demo: connect to a remote workspace, edit a file, quit, reconnect and restore the session" width="420"> | <img src="assets/net-proxy.gif" alt="sshdev.nvim net_proxy demo: a client-side proxy is tunnelled to the remote over ssh -R" width="420"> |
+
+The second demo configures `net_proxy`: the client-side proxy
+(`127.0.0.1:7890`) is carried to the remote over `ssh -R`, so the remote sees a
+loopback tunnel port instead of `7890`.
 
 ## How it works
 
