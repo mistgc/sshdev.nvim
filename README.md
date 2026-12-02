@@ -5,7 +5,7 @@ persistent remote server and session restore.
 
 ![sshdev.nvim demo: connect to a remote workspace, edit a file there, then reconnect and restore the session](assets/demo.gif)
 
-![How sshdev.nvim works](assets/how-it-works.svg)
+<img src="assets/how-it-works.svg" alt="How sshdev.nvim works" width="840">
 
 ```
 local UI / --remote-ui client  ⇄  ssh -N -L  ⇄  remote nvim --headless --listen
