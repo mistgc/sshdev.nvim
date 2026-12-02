@@ -14,3 +14,6 @@ tests/.tmp/
 
 # test scratch output
 tests/.tmp*
+
+# git worktree dir
+.worktrees/
