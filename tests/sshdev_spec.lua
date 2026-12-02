@@ -952,10 +952,16 @@ T.describe('remote scripts: status names the profile of the RUNNING server', fun
   write_file(vim.fs.joinpath(ws, 'session.lua'), '-- noop\n')
 
   -- the "server": any long-lived process started through the profile's bin
-  -- path; argv[0] is what identifies the profile, not the binary itself
+  -- path; argv[0] is what identifies the profile, not the binary itself.
+  -- The link points at `sh`, not at `sleep`: Ubuntu runners ship uutils
+  -- coreutils, whose multicall binary aborts ("Requested utility `nvim` does
+  -- not match executable name") whenever argv[0] is not the applet name, so a
+  -- symlink named `nvim` pointing at `sleep` exits before it can be seen.
   local bin = vim.fs.joinpath(np, 'nvim-bin/bin/nvim')
-  eq(vim.fn.system({ 'ln', '-sf', '/bin/sleep', bin }), '', 'profile bin symlinked to sleep')
-  local proc = vim.system({ bin, '30' }, { text = true })
+  eq(vim.fn.system({ 'ln', '-sf', vim.fn.exepath('sh'), bin }), '', 'profile bin symlinked to sh')
+  -- the trailing `:` keeps the shell from exec-ing `sleep` in place, so argv[0]
+  -- stays the profile's bin path
+  local proc = vim.system({ bin, '-c', 'sleep 30; :' }, { text = true })
   vim.fn.writefile({ tostring(proc.pid) }, vim.fs.joinpath(ws, 'server.pid'))
 
   local script = vim.fs.joinpath(base, 'status.sh')
