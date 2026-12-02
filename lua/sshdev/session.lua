@@ -42,6 +42,7 @@ local History = require('sshdev.history')
 local Layout = require('sshdev.layout')
 local Proc = require('sshdev.proc')
 local Proxy = require('sshdev.proxy')
+local ProxyFwd = require('sshdev.proxy_forward')
 local Ssh = require('sshdev.ssh')
 local Util = require('sshdev.util')
 
@@ -53,6 +54,7 @@ local state = {
   info = nil,
   tunnel = nil, -- ssh tunnel handle (only when WE started it, non-proxy attach)
   proxy = nil, -- local reconnect proxy handle (connect strategy with reconnect)
+  proxy_fwd = nil, -- bootstrap `ssh -N -R` reverse forward of the CLIENT proxy
   control = nil, -- RPC control channel to the remote server (remote pushes client-side actions)
   attached = false, -- a :connect was issued from this session
   keeper_gen = 0, -- generation counter of the control-channel keeper

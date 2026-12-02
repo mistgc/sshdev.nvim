@@ -3169,6 +3169,33 @@ T.describe('ssh reverse forwards: the client proxy on the remote', function()
   eq(fargs[#fargs], 'me@host')
 end)
 
+T.describe('session: every module it uses is required as a local', function()
+  -- A missing `local X = require(...)` is invisible until the code path runs
+  -- (a nil global only fails at call time); the docker end-to-end test is
+  -- where exactly that bug showed up, so the wiring is also checked here.
+  local f = io.open(REPO_ROOT .. '/lua/sshdev/session.lua', 'r')
+  ok(f ~= nil, 'session.lua readable')
+  local src = f:read('*a')
+  f:close()
+
+  local declared = {}
+  for name in src:gmatch('local (%u%w*) = require%(') do
+    declared[name] = true
+  end
+
+  local used = {}
+  for name in src:gmatch('%f[%w_](%u%w*)%.[%a_]') do
+    if name ~= 'G' and name ~= 'M' and name ~= 'Vim' and name ~= 'Uv' then
+      used[name] = true
+    end
+  end
+  for name in pairs(used) do
+    ok(declared[name] == true, ('session.lua uses %s but never declares it as a local'):format(name))
+  end
+  ok(declared.ProxyFwd == true, 'the client-proxy module is declared')
+  ok(declared.Keys == true, 'lazy requires inside functions count as declared')
+end)
+
 T.describe('proxy wiring: bootstrap, handover, push, stop', function()
   local function source(rel)
     local f = io.open(REPO_ROOT .. '/' .. rel, 'r')
