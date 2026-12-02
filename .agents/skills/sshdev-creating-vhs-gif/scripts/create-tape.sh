@@ -6,9 +6,9 @@ TEMPLATE="$SCRIPT_DIR/../assets/default.tape.tmpl"
 
 TAPE=
 OUTPUT=
-DEMO_ROOT=${SSHDEV_VHS_DEMO_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/sshdev-vhs-demo}
-DEST=${SSHDEV_VHS_DEST:-sandbox}
-WORKSPACE=${SSHDEV_VHS_WORKSPACE:-}
+DEMO_ROOT=${SSHDEV_SANDBOX_ROOT:-${SSHDEV_VHS_DEMO_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/sshdev-sandbox}}
+DEST=${SSHDEV_SANDBOX_DEST:-${SSHDEV_VHS_DEST:-sandbox}}
+WORKSPACE=${SSHDEV_SANDBOX_WORKSPACE:-${SSHDEV_VHS_WORKSPACE:-}}
 [[ -n "$WORKSPACE" ]] || WORKSPACE='~/proj/demo'
 FORCE=0
 
@@ -26,7 +26,7 @@ Render the standard sshdev.nvim demo tape.
 Options:
   --tape PATH        tape file to create
   --output PATH      GIF file the tape will produce
-  --demo-root PATH   demo HOME/workdir (default: cache/sshdev-vhs-demo)
+  --demo-root PATH   sandbox root/demo HOME (default: cache/sshdev-sandbox)
   --dest NAME        sshdev destination name (default: sandbox)
   --workspace PATH   remote workspace (default: ~/proj/demo)
   --force            overwrite an existing tape

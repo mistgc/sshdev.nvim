@@ -4,14 +4,14 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 REPO=${SSHDEV_REPO:-}
-DEMO_ROOT=${SSHDEV_VHS_DEMO_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/sshdev-vhs-demo}
-CONTAINER=${SSHDEV_VHS_CONTAINER:-sshdev-vhs-test}
-IMAGE=${SSHDEV_VHS_IMAGE:-sshdev-vhs-sshd}
-PORT=${SSHDEV_VHS_PORT:-2223}
-DEST=${SSHDEV_VHS_DEST:-sandbox}
-WORKSPACE=${SSHDEV_VHS_WORKSPACE:-}
+DEMO_ROOT=${SSHDEV_SANDBOX_ROOT:-${SSHDEV_VHS_DEMO_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/sshdev-sandbox}}
+CONTAINER=${SSHDEV_SANDBOX_CONTAINER:-${SSHDEV_VHS_CONTAINER:-sshdev-sandbox}}
+IMAGE=${SSHDEV_SANDBOX_IMAGE:-${SSHDEV_VHS_IMAGE:-sshdev-sandbox-sshd}}
+PORT=${SSHDEV_SANDBOX_PORT:-${SSHDEV_VHS_PORT:-2223}}
+DEST=${SSHDEV_SANDBOX_DEST:-${SSHDEV_VHS_DEST:-sandbox}}
+WORKSPACE=${SSHDEV_SANDBOX_WORKSPACE:-${SSHDEV_VHS_WORKSPACE:-}}
 [[ -n "$WORKSPACE" ]] || WORKSPACE='~/proj/demo'
-NVIM_FROM=${SSHDEV_VHS_NVIM_FROM:-}
+NVIM_FROM=${SSHDEV_SANDBOX_NVIM_FROM:-${SSHDEV_VHS_NVIM_FROM:-}}
 
 die() {
   printf 'error: %s\n' "$*" >&2
@@ -26,14 +26,17 @@ Prepare an isolated Docker sshd sandbox and demo HOME for sshdev.nvim.
 
 Options:
   --repo PATH        sshdev.nvim checkout (or set SSHDEV_REPO)
-  --demo-root PATH   demo HOME/workdir (default: cache/sshdev-vhs-demo)
-  --container NAME   Docker container name (default: sshdev-vhs-test)
-  --image NAME       Docker image name (default: sshdev-vhs-sshd)
+  --demo-root PATH   sandbox root/demo HOME (default: cache/sshdev-sandbox)
+  --container NAME   Docker container name (default: sshdev-sandbox)
+  --image NAME       Docker image name (default: sshdev-sandbox-sshd)
   --port N           host loopback port (default: 2223)
   --dest NAME        sshdev destination name (default: sandbox)
   --workspace PATH   remote workspace (default: ~/proj/demo)
   --nvim-from NAME   copy nvim-bins from another running sandbox container
   -h, --help         show this help
+
+Environment: SSHDEV_SANDBOX_* variables are preferred; SSHDEV_VHS_* names are
+accepted for compatibility.
 EOF
 }
 
@@ -91,10 +94,10 @@ KEY="$DEMO_ROOT/id_ed25519"
 PUB="$KEY.pub"
 BUILD_DIR="$DEMO_ROOT/sandbox"
 
-mkdir -p "$PLUGIN_DIR" "$BUILD_DIR" "$DEMO_ROOT/verify"
+mkdir -p "$PLUGIN_DIR" "$BUILD_DIR"
 
 if [[ ! -f "$KEY" ]]; then
-  ssh-keygen -q -t ed25519 -N '' -C sshdev-vhs-demo -f "$KEY"
+  ssh-keygen -q -t ed25519 -N '' -C sshdev-sandbox -f "$KEY"
 fi
 if [[ ! -f "$PUB" ]]; then
   ssh-keygen -y -f "$KEY" >"$PUB"
@@ -144,8 +147,8 @@ cat >"$DEMO_ROOT/INTRO.md" <<'EOF'
 
 Edit a remote project with **your local Neovim config**.
 
-This demo connects to a real SSH host, edits a file there,
-and reconnects to the restored remote session.
+Connect to the sandbox at this remote workspace, edit a file there,
+and reconnect to the restored remote session.
 EOF
 
 cat >"$BUILD_DIR/Dockerfile" <<'EOF'
@@ -174,10 +177,10 @@ rsync -a --delete --exclude .git "$REPO/" "$PLUGIN_DIR/"
 
 KEY_ID=$(sha256sum "$PUB" | awk '{print $1}')
 IMAGE_KEY_ID=$(docker image inspect \
-  -f '{{ index .Config.Labels "sshdev-vhs-key" }}' "$IMAGE" 2>/dev/null || true)
+  -f '{{ index .Config.Labels "sshdev-sandbox-key" }}' "$IMAGE" 2>/dev/null || true)
 if [[ "$IMAGE_KEY_ID" != "$KEY_ID" ]]; then
   echo "building $IMAGE ..."
-  docker build --network host --label "sshdev-vhs-key=$KEY_ID" \
+  docker build --network host --label "sshdev-sandbox-key=$KEY_ID" \
     -t "$IMAGE" "$BUILD_DIR"
 fi
 
@@ -274,7 +277,8 @@ EOF
 echo
 echo "sandbox ready"
 echo "  repo:      $REPO"
-echo "  demo root: $DEMO_ROOT"
+echo "  root:      $DEMO_ROOT"
 echo "  container: $CONTAINER (127.0.0.1:$PORT)"
 echo "  workspace: $WS_ABS"
-echo "next: bash scripts/create-tape.sh --tape <tape> --output <gif>"
+echo "  ssh:       ssh -i '$KEY' -p '$PORT' tester@127.0.0.1"
+echo "next: re-run this script after changing plugin code"

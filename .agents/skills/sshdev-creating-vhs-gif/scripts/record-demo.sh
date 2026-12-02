@@ -3,11 +3,11 @@ set -euo pipefail
 
 TAPE=
 OUTPUT=
-DEMO_ROOT=${SSHDEV_VHS_DEMO_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/sshdev-vhs-demo}
-CONTAINER=${SSHDEV_VHS_CONTAINER:-sshdev-vhs-test}
-PORT=${SSHDEV_VHS_PORT:-2223}
-DEST=${SSHDEV_VHS_DEST:-sandbox}
-WORKSPACE=${SSHDEV_VHS_WORKSPACE:-}
+DEMO_ROOT=${SSHDEV_SANDBOX_ROOT:-${SSHDEV_VHS_DEMO_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/sshdev-sandbox}}
+CONTAINER=${SSHDEV_SANDBOX_CONTAINER:-${SSHDEV_VHS_CONTAINER:-sshdev-sandbox}}
+PORT=${SSHDEV_SANDBOX_PORT:-${SSHDEV_VHS_PORT:-2223}}
+DEST=${SSHDEV_SANDBOX_DEST:-${SSHDEV_VHS_DEST:-sandbox}}
+WORKSPACE=${SSHDEV_SANDBOX_WORKSPACE:-${SSHDEV_VHS_WORKSPACE:-}}
 [[ -n "$WORKSPACE" ]] || WORKSPACE='~/proj/demo'
 PREWARM_FILE=${SSHDEV_VHS_PREWARM_FILE:-src/app.py}
 PREWARM_TIMEOUT=${SSHDEV_VHS_PREWARM_TIMEOUT:-600}
@@ -32,8 +32,8 @@ Reset the sandbox, prewarm a remote server, run VHS, and validate the GIF.
 Options:
   --tape PATH          tape file to run
   --output PATH        GIF file the tape writes
-  --demo-root PATH     demo HOME/workdir (default: cache/sshdev-vhs-demo)
-  --container NAME     Docker container name (default: sshdev-vhs-test)
+  --demo-root PATH     sandbox root/demo HOME (default: cache/sshdev-sandbox)
+  --container NAME     Docker container name (default: sshdev-sandbox)
   --port N             host loopback port (default: 2223)
   --dest NAME          sshdev destination name (default: sandbox)
   --workspace PATH     remote workspace (default: ~/proj/demo)
@@ -100,10 +100,10 @@ DEMO_HOME="$DEMO_ROOT/home"
 INIT_LUA="$DEMO_HOME/.config/nvim/init.lua"
 KEY="$DEMO_ROOT/id_ed25519"
 [[ -f "$INIT_LUA" && -f "$KEY" ]] ||
-  die "demo HOME/key not found; run setup-sandbox.sh first"
+  die "demo HOME/key not found; run the sshdev-setting-up-sandbox skill's setup-sandbox.sh first"
 
 if [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)" != "true" ]]; then
-  die "container $CONTAINER is not running; run setup-sandbox.sh first"
+  die "container $CONTAINER is not running; run the sshdev-setting-up-sandbox skill's setup-sandbox.sh first"
 fi
 
 ssh_demo() {

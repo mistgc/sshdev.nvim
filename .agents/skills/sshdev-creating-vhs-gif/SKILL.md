@@ -9,6 +9,10 @@ Create the VHS tape and record the GIF for an sshdev.nvim terminal demo. The
 tape path and GIF output path are caller inputs: resolve them from the request
 or repo context. Do not hardcode `assets/demo.tape` or `assets/demo.gif`.
 
+Sandbox startup and cleanup are owned by the sibling
+`sshdev-setting-up-sandbox` skill. Reuse it instead of duplicating Docker or
+SSH setup here.
+
 ## Inputs
 
 Required:
@@ -32,8 +36,11 @@ explicitly; do not assume the current directory is that checkout.
 1. Prepare the sandbox (idempotent):
 
    ```bash
-   bash scripts/setup-sandbox.sh --repo /path/to/sshdev.nvim
+   bash ../sshdev-setting-up-sandbox/scripts/setup-sandbox.sh --repo /path/to/sshdev.nvim
    ```
+
+   Read `../sshdev-setting-up-sandbox/SKILL.md` for the sandbox interface and
+   cleanup commands.
 
    Re-run it after changing plugin code so the demo HOME gets the new plugin
    copy. The config hash changes, so the first prewarm installs a new remote
@@ -43,7 +50,8 @@ explicitly; do not assume the current directory is that checkout.
    instead of downloading it again:
 
    ```bash
-   bash scripts/setup-sandbox.sh --repo /path/to/sshdev.nvim --nvim-from sshdev-test
+   bash ../sshdev-setting-up-sandbox/scripts/setup-sandbox.sh \
+     --repo /path/to/sshdev.nvim --nvim-from sshdev-sandbox
    ```
 
 2. Create the standard demo tape:
@@ -103,15 +111,20 @@ change the `Type`/`Wait+Screen` sequence to match the requested workflow. Use
 `record-demo.sh --prewarm-file <relative-path>` when the tape opens a different
 file, or `--skip-prewarm` when the scenario manages its own server state.
 
-`setup-sandbox.sh` is scenario-neutral. For another feature demo, add a
-`scripts/record-<feature>.sh` with the same core options (`--tape`, `--output`,
-`--demo-root`, `--container`, `--port`), reset/prewarm that feature's state,
-run VHS, and validate the result. Keep `create-tape.sh` and
-`assets/default.tape.tmpl` focused on the standard connect/edit/restore demo.
-Record scripts share and reset the sandbox container; run them sequentially, or
-give parallel runs their own `--container`, `--port`, and `--demo-root`.
+The `sshdev-setting-up-sandbox` skill provides the scenario-neutral sandbox.
+For another feature demo, add a `scripts/record-<feature>.sh` with the same
+core options (`--tape`, `--output`, `--demo-root`, `--container`, `--port`),
+reset/prewarm that feature's state, run VHS, and validate the result. Keep
+`create-tape.sh` and `assets/default.tape.tmpl` focused on the standard
+connect/edit/restore demo. Record scripts share and reset the sandbox
+container; run them sequentially, or give parallel runs their own
+`--container`, `--port`, and `--demo-root`.
 
 ## References
 
-- `references/troubleshooting.md` — stale state, wait timeouts, VHS path
-  parsing, Docker/SSH recovery, and cleanup commands.
+- `../sshdev-setting-up-sandbox/SKILL.md` — sandbox startup, defaults, and
+  cleanup.
+- `../sshdev-setting-up-sandbox/references/troubleshooting.md` — Docker/SSH
+  startup and sandbox recovery.
+- `references/troubleshooting.md` — VHS-specific stale state, wait timeouts,
+  path parsing, and frame validation.

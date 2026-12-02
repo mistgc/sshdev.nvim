@@ -1,0 +1,3 @@
+interface:
+  display_name: "SSHDev Sandbox"
+  short_description: "Start a reusable SSH sandbox for sshdev.nvim testing"
