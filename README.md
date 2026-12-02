@@ -47,7 +47,7 @@ The state on the remote host is split into two independent levels:
 ## What it does
 
 1. **Installs a Neovim release matching your local version** under
-   `<remote_root>/nvim-bins/<nvim-version>/` (Linux x86_64/aarch64, macOS
+   `<remote_root>/nvim-bins/<nvim-version>/` (Linux x86_64/arm64, macOS
    arm64/x86_64; downloads via an optional **proxy** or mirror). The profile
    links to it with `nvim-bin -> ../../nvim-bins/<nvim-version>`.
 2. **Uploads your `stdpath("config")`** into the nvim profile and runs a

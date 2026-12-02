@@ -44,8 +44,8 @@ function M.asset_name(sys, machine)
   if s:find('linux') then
     if m == 'x86_64' or m == 'amd64' then
       return 'nvim-linux-x86_64'
-    elseif m == 'aarch64' or m == 'arm64' then
-      return 'nvim-linux-aarch64'
+    elseif m == 'arm64' or m == 'aarch64' then
+      return 'nvim-linux-arm64'
     end
   elseif s:find('darwin') then
     if m == 'arm64' or m == 'aarch64' then

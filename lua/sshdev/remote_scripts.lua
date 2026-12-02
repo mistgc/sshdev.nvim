@@ -156,7 +156,7 @@ case "$LOWER_SYS" in
   *linux*)
     case "$LOWER_MACHINE" in
       x86_64|amd64)    ASSET='nvim-linux-x86_64' ;;
-      aarch64|arm64)   ASSET='nvim-linux-aarch64' ;;
+      arm64|aarch64)   ASSET='nvim-linux-arm64' ;;
     esac ;;
   *darwin*)
     case "$LOWER_MACHINE" in
