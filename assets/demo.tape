@@ -30,7 +30,9 @@ Set BorderRadius 12
 Set Framerate 25
 Set PlaybackSpeed 2.0
 Set WaitTimeout 45s
-Set TypingSpeed 55ms
+# TypingSpeed is scaled by PlaybackSpeed, so 150ms at 2.0x plays back as
+# roughly 75ms per character.
+Set TypingSpeed 150ms
 
 Hide
 Type "export HOME=/tmp/sshdev-demo/home"
