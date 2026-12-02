@@ -1,10 +1,10 @@
---- sshdev.nvim local UI reconnect proxy.
+--- sshdev.nvim local UI proxy.
 ---
---- Started by `lua/sshdev/proxy.lua` as a detached headless nvim:
+--- Started by `lua/sshdev/ui_proxy.lua` as a detached headless nvim:
 ---
 ---   nvim --headless -u NONE -i NONE -c "luafile <this file>"
 ---
---- with the configuration in `$SSHDEV_PROXY_CONFIG` (JSON):
+--- with the configuration in `$SSHDEV_UI_PROXY_CONFIG` (JSON):
 ---
 ---   {
 ---     "listen": 24717,          -- local port the UI attaches to (:connect host:port)
@@ -14,8 +14,8 @@
 ---     "rport": 25747,           -- remote nvim --listen port
 ---     "parent_pid": 1234,       -- detached local server to reap at session end
 ---     "ssh_argv": ["ssh", ...], -- full ssh command line for the tunnel
----     "log": "…/proxy-<token>.log",
----     "ready": "…/proxy-<token>.ready",
+---     "log": "…/ui-proxy-<token>.log",
+---     "ready": "…/ui-proxy-<token>.ready",
 ---     "token": "…",
 ---     "lua_path": "…/lua/?/init.lua;…/lua/?.lua"
 ---   }
@@ -23,7 +23,7 @@
 --- What it does: a transparent msgpack-RPC relay between the local UI client
 --- and the remote server.
 ---
----   server/workstation                proxy (this file)              remote
+---   server/workstation              UI proxy (this file)             remote
 ---   UI client  --- RPC bytes --->  listen P  --- relay --->  ssh -L T -> rport
 ---                                   | owns the ssh tunnel (-L T, -L C)
 ---                                   | rebuilds it on failure
@@ -32,7 +32,7 @@
 --- A UI client whose *server* channel closes exits with the process (nvim's
 --- `exit_on_closed_chan`), which is why the relay — not the UI — owns the
 --- network link: the UI's channel is the local relay socket and never dies.
---- When the upstream ssh connection drops, the proxy keeps the UI channel
+--- When the upstream ssh connection drops, the UI proxy keeps the UI channel
 --- open, rebuilds the tunnel and connects a fresh upstream, then sends the
 --- UI's own `nvim_ui_attach` parameters on the new channel. From the remote
 --- server's point of view a new UI simply attached, so it sends a full
@@ -40,9 +40,9 @@
 ---
 --- Everything here runs with `-u NONE`: it must not depend on the user's
 --- config, plugins or this repository being on the runtimepath beyond the
---- `sshdev.proxy_proto` pure helpers required below.
+--- `sshdev.ui_proxy_proto` pure helpers required below.
 
-local raw_config = vim.env.SSHDEV_PROXY_CONFIG or ''
+local raw_config = vim.env.SSHDEV_UI_PROXY_CONFIG or ''
 if raw_config == '' then
   os.exit(2)
 end
@@ -53,7 +53,7 @@ end
 if type(cfg.lua_path) == 'string' and cfg.lua_path ~= '' then
   package.path = cfg.lua_path .. ';' .. package.path
 end
-local Proto = require('sshdev.proxy_proto')
+local Proto = require('sshdev.ui_proxy_proto')
 
 local uv = vim.uv
 local logpath = cfg.log
@@ -85,7 +85,7 @@ local function remove_ready()
   pcall(uv.fs_unlink, readypath)
 end
 
----Proxy state.
+---UI proxy state.
 local state = {
   srv = nil, -- listening socket (P)
   admin = nil, -- graceful-stop listener
@@ -113,7 +113,7 @@ local state = {
 }
 
 local TICK_MS = 100
----If the plugin started this proxy but never completed :connect (a crash,
+---If the plugin started this UI proxy but never completed :connect (a crash,
 ---a killed nvim), do not linger as an invisible headless process forever.
 local UI_DEADLINE_MS = 180000
 
@@ -154,7 +154,7 @@ local function quit(reason)
   -- The local server is detached from the UI client by :connect and would
   -- otherwise outlive the session as a headless orphan once the UI is gone.
   -- Only reap it for a real session end: an explicit stop (admin port) is
-  -- the plugin tearing the proxy down from that very server.
+  -- the plugin tearing the UI proxy down from that very server.
   local reap_parent = state.had_ui
     and not state.admin_stop
     and type(cfg.parent_pid) == 'number'
@@ -208,8 +208,8 @@ local function start_tunnel()
   end
   state.tunnel_stderr = {}
   local job = vim.fn.jobstart(cfg.ssh_argv, {
-    -- NOT detached: the tunnel must die with the proxy, which owns the
-    -- session's network link. The proxy itself is detached by the plugin so
+    -- NOT detached: the tunnel must die with the UI proxy, which owns the
+    -- session's network link. The UI proxy itself is detached by the plugin so
     -- it survives the local server going headless on :connect.
     on_stderr = function(_, data)
       if type(data) ~= 'table' then
@@ -280,7 +280,7 @@ end
 
 ---Parse complete downstream messages.
 ---
----The proxy owns the attach handshake: the UI's own nvim_ui_attach is
+---The UI proxy owns the attach handshake: the UI's own nvim_ui_attach is
 ---captured (and replayed on every new upstream), input messages are dropped
 ---while the link is down, and a resize updates the saved attach geometry.
 ---@param data string
@@ -461,7 +461,7 @@ local function tick()
     return
   end
   if not state.had_ui and uv.now() - state.start_ms > UI_DEADLINE_MS then
-    quit('no UI attached to the proxy')
+    quit('no UI attached to the ui proxy')
     return
   end
   local now = uv.now()
@@ -486,7 +486,7 @@ local function main()
   end
   if not srv:bind('127.0.0.1', cfg.listen) then
     log('cannot bind 127.0.0.1:%d', cfg.listen)
-    quit('cannot bind the proxy port')
+    quit('cannot bind the ui proxy port')
     return
   end
   state.srv = srv

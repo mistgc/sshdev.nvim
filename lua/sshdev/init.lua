@@ -9,7 +9,7 @@
 ---
 --- Pipeline:
 ---   1. a nvim binary matching your local version is installed under
----      <remote_root>/nvim-bins/<version>/ (proxy/mirror supported)
+---      <remote_root>/nvim-bins/<version>/ (net proxy/mirror supported)
 ---   2. your config is uploaded into a REUSABLE nvim profile and a headless
 ---      run installs the plugins once; every other workspace with the same
 ---      config content reuses that profile and skips the install

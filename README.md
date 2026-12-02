@@ -50,8 +50,8 @@ The state on the remote host is split into two independent levels:
 
 1. **Installs a Neovim release matching your local version** under
    `<remote_root>/nvim-bins/<nvim-version>/` (Linux x86_64/arm64, macOS
-   arm64/x86_64; downloads via an optional **proxy** or mirror; a proxy on
-   your own machine is tunnelled to the server). The profile
+   arm64/x86_64; downloads via an optional **net proxy** or mirror; a net
+   proxy on your own machine is tunnelled to the server). The profile
    links to it with `nvim-bin -> ../../nvim-bins/<nvim-version>`.
 2. **Uploads your `stdpath("config")`** into the nvim profile and runs a
    headless install **once per config content hash**, so your plugin manager
@@ -72,7 +72,7 @@ The state on the remote host is split into two independent levels:
    relay owns the ssh tunnel and keeps the UI channel open, so a Wi‑Fi flap
    does not close your editor — the tunnel is rebuilt and the remote session
    continues where it was. See
-   [Surviving network drops](#surviving-network-drops-the-local-reconnect-proxy).
+   [Surviving network drops](#surviving-network-drops-the-local-ui-proxy).
 
 MIT licensed.
 
@@ -102,7 +102,7 @@ With `lazy.nvim`:
       host = 'me@myhost',              -- default destination
       remotes = { work = 'me@work.example.com:2222' },
       workspace = '~/src/app',         -- default remote project dir
-      proxy = 'http://127.0.0.1:7890', -- a proxy on THIS machine (tunnelled over ssh)
+      net_proxy = 'http://127.0.0.1:7890', -- net proxy on THIS machine (tunnelled over ssh)
     })
   end,
 }
@@ -280,7 +280,7 @@ re-reads forward.txt and re-applies the forwards automatically; when every
 port is already listening, the set is assumed to be leftovers from the
 previous session and kept (force a clean re-apply with `:SshDevForward` +
 `:w`). With the default `reconnect = true`, a network drop is followed by an
-automatic re-apply once the reconnect proxy rebuilt the tunnel. The forwards
+automatic re-apply once the UI proxy rebuilt the tunnel. The forwards
 are ordinary client-side ssh processes, independent of the nvim server, so
 the file can also be reopened and re-applied while the remote server is not
 running (pass `[dest] [workspace]` when no session is active).
@@ -303,24 +303,24 @@ Common failures:
 | `the forwards … did not answer within 30s` | very slow link: the tunnel is not dead; check `:SshDevStatus` |
 | `5432 = db.internal:5432` does not connect | the target is resolved **on the server** — verify it there with `nc -vz db.internal 5432`; check the local listener on port 5432 |
 | forwards did not come back after reconnecting | `forward_on_connect = false`, or every port was already listening (kept as leftovers); force a save |
-| the forwards did not come back after a network drop | wait for the reconnect proxy (terminal title shows "reconnecting…"); the control keeper re-applies them once the tunnel is back. If the remote server itself stopped they will not come back |
+| the forwards did not come back after a network drop | wait for the UI proxy (terminal title shows "reconnecting…"); the control keeper re-applies them once the tunnel is back. If the remote server itself stopped they will not come back |
 
 Full implementation notes: [docs/port-forwarding.md](docs/port-forwarding.md).
 
-### Client-side proxy (`proxy`)
+### Net proxy (`net_proxy`)
 
-`proxy` is the proxy **on your machine**, usually a desktop proxy tool bound
-to loopback:
+`net_proxy` is the outbound proxy **on your machine**, usually a desktop proxy
+tool bound to loopback:
 
 ```lua
-require('sshdev').setup({ proxy = 'http://127.0.0.1:7890' })
+require('sshdev').setup({ net_proxy = 'http://127.0.0.1:7890' })
 ```
 
-A loopback address means nothing on the server, so sshdev carries the proxy
+A loopback address means nothing on the server, so sshdev carries the net proxy
 over the ssh connection with a reverse forward:
 
 ```text
-client:  proxy 127.0.0.1:7890  ◄── ssh -R 127.0.0.1:<rport> ───  remote
+client:  net proxy 127.0.0.1:7890  ◄── ssh -R 127.0.0.1:<rport> ───  remote
                                                                    ▲
               http_proxy = https_proxy = all_proxy = http://127.0.0.1:<rport>
 ```
@@ -329,35 +329,39 @@ client:  proxy 127.0.0.1:7890  ◄── ssh -R 127.0.0.1:<rport> ───  rem
   config (`GatewayPorts`), no port exposed beyond that host.
 - `<rport>` is derived from the destination + workspace (20000‑39999) and
   therefore stable across reconnects; a busy port falls through to the next
-  one. Pin it with `proxy_remote_port = 7890` if you prefer.
+  one. Pin it with `net_proxy_remote_port = 7890` if you prefer.
 - Consumers: the nvim download and the headless plugin install, every remote
   script sshdev runs, and the remote **server** (plus its `:terminal`, jobs
   and LSP installers). `http_proxy`, `https_proxy`, `all_proxy` and the
-  upper-case spellings are set; `no_proxy` (`proxy_no_proxy`, default
+  upper-case spellings are set; `no_proxy` (`net_proxy_no_proxy`, default
   `localhost,127.0.0.1,::1`) keeps remote-local services direct. A
   `socks5://` proxy sets `all_proxy` (written as `socks5h://`, so names are
   resolved on the client) — that is what curl/git read.
 - Precedence: an explicit `http_proxy=...` line in the workspace's `env.txt`
   wins over the injected value (in a running server too).
 - The forward lives on the session's long-lived tunnel, so with
-  `reconnect = true` a network drop rebuilds it together with the UI tunnel.
-  A proxy that is **not running** at connect time is harmless: ssh binds the
-  reverse port anyway and traffic starts flowing as soon as the proxy does.
-- `proxy_forward = false` keeps the URL untunnelled (used only for the nvim
-  download); `proxy_forward = true` tunnels a proxy whose URL is not
-  loopback. `proxy_env = false` creates the tunnel but leaves the variables
+`reconnect = true` a network drop rebuilds it together with the UI tunnel.
+  A net proxy that is **not running** at connect time is harmless: ssh binds
+  the reverse port anyway and traffic starts flowing as soon as it does.
+- `net_proxy_forward = false` keeps the URL untunnelled (used only for the nvim
+  download); `net_proxy_forward = true` tunnels a proxy whose URL is not
+  loopback. `net_proxy_env = false` creates the tunnel but leaves the variables
   to `env.txt` (see `:SshDevEnv`).
 
 Verify from the attached session:
 
 ```vim
 :echo $http_proxy          " -> http://127.0.0.1:<rport>
-:terminal curl -sS https://api.github.com   " through the client's proxy
+:terminal curl -sS https://api.github.com   " through the net proxy
 ```
 
-`:SshDevStatus` prints the tunnel (`client proxy: ... -> remote
+`:SshDevStatus` prints the tunnel (`net proxy: ... -> remote
 127.0.0.1:<rport>`), and a server whose tunnel is gone warns once the
 control channel reconnects.
+
+The net proxy is unrelated to the **UI proxy** (`scripts/ui_proxy.lua`), the
+local msgpack-RPC relay enabled by `reconnect`. The UI proxy never routes
+outbound HTTP/SOCKS traffic.
 
 ### Environment variables (`:SshDevEnv`)
 
@@ -632,7 +636,7 @@ Note: `:connect` was added in **Nvim 0.12**; 0.11 only has `:detach`.
 
 Once the UI is attached, commands run in the **remote** nvim. That is fine for
 editing, but some commands can only work on the client — it owns the ssh
-tunnel, the reconnect proxy, the user forwards, the profiles and the remote
+tunnel, the UI proxy, the user forwards, the profiles and the remote
 server process. Typing `:SshDevStop` used to run in the remote server, find no
 local session and do nothing.
 
@@ -665,7 +669,7 @@ live on the server, and their saves are applied client-side (see
 [port-forwarding.md](docs/port-forwarding.md) and
 [environment.md](docs/environment.md)).
 
-### Surviving network drops: the local reconnect proxy
+### Surviving network drops: the local UI proxy
 
 `:connect` hands the UI client's *server channel* to the remote host. If that
 channel dies (Wi‑Fi flap, VPN reconnect, laptop suspend), nvim's UI client
@@ -677,7 +681,7 @@ local relay instead of directly into the ssh tunnel:
 
 ```text
 local nvim (UI client) ──:connect──> 127.0.0.1:<port>
-                                          │  reconnect proxy (headless nvim)
+                                          │  UI proxy (headless nvim)
                                           │  owns: ssh -N -L <ui> -L <control>
                                           ▼
                                    remote nvim --headless --listen
@@ -697,10 +701,14 @@ the ssh link drops, the relay:
 What you see: the screen freezes for as long as ssh needs to notice the dead
 link (up to `ServerAliveInterval × ServerAliveCountMax` = 45 s with the
 built-in ssh options; usually instantly on a reset connection). The terminal
-title changes to `sshdev: reconnecting to …` while the proxy works. When the
+title changes to `sshdev: reconnecting to …` while the UI proxy works. When the
 link is back, the remote session continues exactly where it was — the remote
 server never stopped. Keys typed while frozen are discarded, not replayed
 after the reconnect.
+
+This relay is the **UI proxy** (`scripts/ui_proxy.lua`, managed by
+`lua/sshdev/ui_proxy.lua`). It is not the net proxy from `net_proxy` /
+`net_proxy_*`, which routes remote outbound traffic.
 
 What it does *not* do: if the remote server itself stops (`:q` in the remote
 session, `:SshDevStop`, remote reboot), the local UI exits as before — there
@@ -818,11 +826,11 @@ require('sshdev').setup({
   remote_root = '~/.sshdev.nvim',
 
   nvim_version = 'auto',     -- "auto" | "v0.12.6" | "nightly" | "stable"
-  proxy = 'http://127.0.0.1:7890',     -- a proxy running on THIS machine
-  proxy_forward = 'auto',    -- "auto" | true | false (tunnel it from here)
-  proxy_remote_port = 'auto',-- remote loopback port of the reverse forward
-  proxy_env = true,          -- export http_proxy/... on the remote
-  proxy_no_proxy = 'localhost,127.0.0.1,::1',
+  net_proxy = 'http://127.0.0.1:7890',     -- net proxy running on THIS machine
+  net_proxy_forward = 'auto',    -- "auto" | true | false (tunnel it from here)
+  net_proxy_remote_port = 'auto',-- remote loopback port of the reverse forward
+  net_proxy_env = true,          -- export http_proxy/... on the remote
+  net_proxy_no_proxy = 'localhost,127.0.0.1,::1',
   download_mirror = 'https://github.com/neovim/neovim/releases/download',
   headless_commands = { 'Lazy! restore' },
   excludes = { '.git', '.github' },
@@ -830,7 +838,7 @@ require('sshdev').setup({
   remote_path_prepend = { '~/.cargo/bin', '~/.local/bin', '~/bin' },
 
   attach = 'auto',           -- "auto" | "terminal" | "connect" | "command"
-  reconnect = true,          -- survive network drops (local reconnect proxy)
+  reconnect = true,          -- survive network drops (local UI proxy)
   history = true,            -- remember connections for the picker
   history_limit = 50,
 
@@ -840,16 +848,20 @@ require('sshdev').setup({
 
 Notes:
 
+- The net proxy options were renamed from `proxy`, `proxy_forward`,
+  `proxy_remote_port`, `proxy_env` and `proxy_no_proxy` to `net_proxy`,
+  `net_proxy_forward`, `net_proxy_remote_port`, `net_proxy_env` and
+  `net_proxy_no_proxy`. The old keys are rejected at setup with a rename error.
 - `nvim_version = 'auto'` installs the release matching your local nvim
   (`v0.12.6` etc.; dev builds fall back to `nightly` with a warning).
-- `proxy` names a proxy **on your own machine** (Clash/mihomo, v2ray, a
+- `net_proxy` names a proxy **on your own machine** (Clash/mihomo, v2ray, a
   corporate proxy, ...). A loopback URL is tunnelled to the server with
   `ssh -R`, and the remote's `http_proxy`/`https_proxy`/`all_proxy` are
   pointed at that tunnel — so the nvim download, the plugin install, the
   server's LSP/`:terminal` children and every remote script use it. A
   non-loopback URL is assumed to be reachable from the server and is used
   as-is (the old download-only behaviour). See
-  [Client-side proxy](#client-side-proxy-proxy). `download_mirror` is the
+  [Net proxy](#net-proxy-net_proxy). `download_mirror` is the
   fallback for GitHub-restricted networks.
 - `headless_commands` are extra ex-commands appended to the headless
   bootstrap run, after your uploaded `init` is sourced (e.g. `Lazy! sync`).
@@ -866,7 +878,7 @@ Notes:
   your editor. The remote nvim server is never restarted; the session simply
   continues. Set `false` to attach directly (then a dropped channel exits the
   local nvim, as nvim does by itself). See
-  [Surviving network drops](#surviving-network-drops-the-local-reconnect-proxy).
+  [Surviving network drops](#surviving-network-drops-the-local-ui-proxy).
 - `forward_on_connect` / `env_on_connect` (both default `true`) replay
   `forward.txt` / `env.txt` after every connect/attach; disable them to apply
   only explicit saves in the current nvim session.
@@ -901,7 +913,7 @@ Because a direct `:connect` channel is the UI client's server channel: nvim
 exits its UI client when that RPC channel closes. `reconnect = true` (the
 default) avoids it by attaching through a local relay; set it to `false` only
 if you really want the raw `:connect` behaviour. See
-[Surviving network drops](#surviving-network-drops-the-local-reconnect-proxy).
+[Surviving network drops](#surviving-network-drops-the-local-ui-proxy).
 
 **What if the remote server quits or the host reboots?**
 Auto-reconnect only rebuilds the *link* to a server that is still running. If

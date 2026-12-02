@@ -200,8 +200,8 @@ function M.template(dest, workspace)
 # NODE_ENV=development
 # DATABASE_URL=postgres://127.0.0.1:5432/app
 #
-# A `proxy` configured in sshdev.setup() is injected as http_proxy /
-# https_proxy / all_proxy pointing at the tunnelled client proxy. A value
+# A `net_proxy` configured in sshdev.setup() is injected as http_proxy /
+# https_proxy / all_proxy pointing at the tunnelled net proxy. A value
 # written HERE is exported after it and therefore wins:
 # http_proxy=http://corp-proxy.internal:3128
 #

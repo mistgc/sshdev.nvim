@@ -23,10 +23,10 @@
 ---
 --- The attach step has two shapes:
 ---
----   connect strategy + reconnect (default)  ─► local reconnect proxy
+---   connect strategy + reconnect (default)  ─► local UI proxy
 ---        scripts/ui_proxy.lua owns the ssh tunnel and the UI channel; a
 ---        network drop rebuilds the tunnel and replays the UI attach instead
----        of exiting the local nvim (see lua/sshdev/proxy.lua).
+---        of exiting the local nvim (see lua/sshdev/ui_proxy.lua).
 ---   anything else                           ─► plain ssh -N -L tunnel
 ---        the UI attaches directly (:connect / terminal / command).
 ---
@@ -41,8 +41,8 @@ local Forward = require('sshdev.forward')
 local History = require('sshdev.history')
 local Layout = require('sshdev.layout')
 local Proc = require('sshdev.proc')
-local Proxy = require('sshdev.proxy')
-local ProxyFwd = require('sshdev.proxy_forward')
+local UiProxy = require('sshdev.ui_proxy')
+local NetProxy = require('sshdev.net_proxy')
 local Ssh = require('sshdev.ssh')
 local Util = require('sshdev.util')
 
@@ -50,11 +50,11 @@ local M = {}
 
 local state = {
   -- { dest, port, workspace, workspace_profile, workspace_profile_key,
-  --   nvim_profile, nvim_profile_key, remote_root, lport, rport, proxy }
+  --   nvim_profile, nvim_profile_key, remote_root, lport, rport, ui_proxy }
   info = nil,
   tunnel = nil, -- ssh tunnel handle (only when WE started it, non-proxy attach)
-  proxy = nil, -- local reconnect proxy handle (connect strategy with reconnect)
-  proxy_fwd = nil, -- bootstrap `ssh -N -R` reverse forward of the CLIENT proxy
+  ui_proxy = nil, -- local UI proxy handle (connect strategy with reconnect)
+  net_proxy_fwd = nil, -- bootstrap `ssh -N -R` reverse forward of the NET proxy
   control = nil, -- RPC control channel to the remote server (remote pushes client-side actions)
   attached = false, -- a :connect was issued from this session
   keeper_gen = 0, -- generation counter of the control-channel keeper
@@ -357,7 +357,7 @@ end
 -----------------------------------------------------------------------
 
 ---Commands that can only run on the CLIENT: it owns the ssh tunnel, the
----reconnect proxy, the user forwards, both profile trees and the remote
+---UI proxy, the user forwards, both profile trees and the remote
 ---server process. Typed inside the attached remote UI they used to run in
 ---the remote server and fail (or, worse, report "no active session"):
 ---the remote now forwards the request over the control channel and the
@@ -491,14 +491,14 @@ local function control_channel_alive()
   return ok and res ~= 0 and res ~= false
 end
 
----Open the bootstrap reverse forward of the CLIENT proxy (`proxy` +
----`proxy_forward`, see |sshdev.proxy_forward|).
+---Open the bootstrap reverse forward of the net proxy (`net_proxy` +
+---`net_proxy_forward`, see |sshdev.net_proxy|).
 ---
 ---The nvim download and the plugin install run over ssh BEFORE any
----long-lived tunnel exists, and they reach the client's proxy only through
----this forward. The port is deterministic per workspace, so the forward
+---long-lived tunnel exists, and they reach the net proxy only through this
+---forward. The port is deterministic per workspace, so the forward
 ---reuses the same remote port across reconnects and already-started remote
----processes keep a working proxy URL.
+---processes keep a working net proxy URL.
 ---
 ---Best effort: a failure is reported (the connection still proceeds --
 ---a `download_mirror` may be enough), never fatal.
@@ -506,49 +506,49 @@ end
 ---@param parsed table
 ---@param layout table
 ---@return boolean started true when THIS call opened the forward
-local function start_proxy_forward(cfg, parsed, layout)
-  if ProxyFwd.mode(cfg) ~= 'tunnel' then
+local function start_net_proxy_forward(cfg, parsed, layout)
+  if NetProxy.mode(cfg) ~= 'tunnel' then
     return false
   end
-  if state.proxy_fwd and state.proxy_fwd.alive then
+  if state.net_proxy_fwd and state.net_proxy_fwd.alive then
     return false
   end
-  local handle, err = ProxyFwd.start(cfg, parsed, layout)
+  local handle, err = NetProxy.start(cfg, parsed, layout)
   if not handle then
     Util.notify(
-      ('the client proxy could not be exposed on the remote host:\n%s\n'
+      ('the net proxy could not be exposed on the remote host:\n%s\n'
         .. '(remote downloads/LSP installs will run without it)'):format(tostring(err)),
       vim.log.levels.WARN
     )
     return false
   end
-  state.proxy_fwd = handle
+  state.net_proxy_fwd = handle
   return true
 end
 
 ---Stop the bootstrap reverse forward (no session is using it).
-local function stop_proxy_forward()
-  if state.proxy_fwd then
-    state.proxy_fwd.kill()
-    state.proxy_fwd = nil
+local function stop_net_proxy_forward()
+  if state.net_proxy_fwd then
+    state.net_proxy_fwd.kill()
+    state.net_proxy_fwd = nil
   end
-  ProxyFwd.clear()
+  NetProxy.clear()
 end
 
----Hand the reverse proxy forward over to the long-lived session tunnel.
+---Hand the reverse net proxy forward over to the long-lived session tunnel.
 ---
 ---Two ssh processes cannot listen on the same remote port, so the
----bootstrap forward is stopped right before the session/proxy tunnel that
+---bootstrap forward is stopped right before the session/UI proxy tunnel that
 ---carries the same `-R` starts. From then on a network drop rebuilds the
 ---forward together with the UI tunnel (scripts/ui_proxy.lua re-spawns the
 ---argv it was given).
 ---@param parsed table|nil destination whose active forward is wanted
 ---@return table[]|nil reverse specs for the tunnel argv
-local function release_proxy_forward(parsed)
-  local reverse = ProxyFwd.reverse_specs(parsed)
-  if state.proxy_fwd then
-    state.proxy_fwd.kill()
-    state.proxy_fwd = nil
+local function release_net_proxy_forward(parsed)
+  local reverse = NetProxy.reverse_specs(parsed)
+  if state.net_proxy_fwd then
+    state.net_proxy_fwd.kill()
+    state.net_proxy_fwd = nil
   end
   return reverse
 end
@@ -559,10 +559,10 @@ end
 ---@param parsed table
 ---@param layout table
 local function prepare_attached_session(cfg, parsed, layout)
-  -- The tunnelled client proxy comes FIRST: the workspace's env.txt is the
-  -- user's explicit configuration and must win over the injected proxy
+  -- The tunnelled net proxy comes FIRST: the workspace's env.txt is the
+  -- user's explicit configuration and must win over the injected net proxy
   -- variables (both write vim.env on the server).
-  ProxyFwd.push(state.control, parsed)
+  NetProxy.push(state.control, parsed)
 
   -- Inject the workspace environment into the server. A fresh start already
   -- inherited it from the start script's exports; this push also covers
@@ -612,15 +612,15 @@ end
 
 ---Keep the RPC control channel alive across network drops.
 ---
----While the UI is attached through the reconnect proxy, THIS nvim becomes
+---While the UI is attached through the UI proxy, THIS nvim becomes
 ---headless but keeps running (the UI detaches from its local server with
----:connect, the server stays alive). The control channel shares the proxy's
----ssh tunnel, so it dies with the network and must be re-opened after the
----proxy rebuilt the tunnel; forwards and env are re-applied on the new
+---:connect, the server stays alive). The control channel shares the UI
+---UI proxy's ssh tunnel, so it dies with the network and must be re-opened
+---after the UI proxy rebuilt the tunnel; forwards and env are re-applied on the new
 ---channel. Best effort: every failure is logged and retried.
 ---@param cfg table
 ---@param parsed table
----@param control_port integer local control forward of the proxy tunnel
+---@param control_port integer local control forward of the UI proxy tunnel
 local function start_control_keeper(cfg, parsed, control_port)
   state.keeper_gen = state.keeper_gen + 1
   local gen = state.keeper_gen
@@ -658,41 +658,41 @@ local function start_control_keeper(cfg, parsed, control_port)
   vim.defer_fn(tick, 1500)
 end
 
----Attach through the local reconnect proxy (`cfg.reconnect`, connect strategy).
+---Attach through the local UI proxy (`cfg.reconnect`, connect strategy).
 ---
----The proxy owns the ssh tunnel and keeps the UI's local RPC channel open
+---The UI proxy owns the ssh tunnel and keeps the UI's local RPC channel open
 ---across drops: it rebuilds the tunnel and replays the UI attach on the new
 ---upstream, so the local nvim process never exits and the remote session is
----untouched. This function starts the proxy, verifies the remote server
+---untouched. This function starts the UI proxy, verifies the remote server
 ---through its control forward, replays the session state and issues :connect.
 ---@param cfg table
 ---@param parsed table
 ---@param layout table
 ---@param rport integer remote server listen port
-local function run_attach_proxy(cfg, parsed, layout, rport)
+local function run_attach_ui_proxy(cfg, parsed, layout, rport)
   if state.tunnel then
     state.tunnel.kill()
     state.tunnel = nil
   end
-  if state.proxy then
-    Proxy.stop(state.proxy)
-    state.proxy = nil
+  if state.ui_proxy then
+    UiProxy.stop(state.ui_proxy)
+    state.ui_proxy = nil
   end
   close_control_channel()
 
-  Util.status('opening the reconnect proxy ...')
-  -- The reverse forward of the client proxy rides on THIS tunnel (so a
+  Util.status('opening the ui proxy ...')
+  -- The reverse forward of the net proxy rides on THIS tunnel (so a
   -- network drop rebuilds it too): stop the bootstrap forward first -- two
   -- ssh processes cannot listen on the same remote port.
-  local reverse = release_proxy_forward(parsed)
-  local handle, perr = Proxy.start(cfg, parsed, rport, {
+  local reverse = release_net_proxy_forward(parsed)
+  local handle, perr = UiProxy.start(cfg, parsed, rport, {
     key = layout.workspace_profile_key,
     reverse = reverse,
   })
   if not handle then
     fail(perr)
   end
-  state.proxy = handle
+  state.ui_proxy = handle
   state.info = {
     dest = Util.format_dest(parsed),
     port = parsed.port,
@@ -706,10 +706,10 @@ local function run_attach_proxy(cfg, parsed, layout, rport)
     lport = handle.ports.listen,
     rport = rport,
     control_port = handle.ports.control,
-    proxy = handle,
+    ui_proxy = handle,
   }
 
-  -- The proxy's tunnel comes up before :connect; prove that the remote
+  -- The UI proxy's tunnel comes up before :connect; prove that the remote
   -- server actually answers through it (a bare TCP accept is not enough:
   -- ssh accepts the local port before the remote target is known).
   local uv = vim.uv or vim.loop
@@ -718,26 +718,26 @@ local function run_attach_proxy(cfg, parsed, layout, rport)
   local attempt = 0
   while uv.now() < deadline do
     attempt = attempt + 1
-    if not Proxy.alive(handle) then
-      local tail = Proxy.log_tail(handle)
-      Proxy.stop(handle)
-      state.proxy = nil
+    if not UiProxy.alive(handle) then
+      local tail = UiProxy.log_tail(handle)
+      UiProxy.stop(handle)
+      state.ui_proxy = nil
       state.info = nil
-      fail(('the reconnect proxy died before the remote server answered:\n%s'):format(tail))
+      fail(('the ui proxy died before the remote server answered:\n%s'):format(tail))
     end
     control = open_control_channel(handle.ports.control)
     if control then
       break
     end
-    Util.log('remote server not answering through the proxy yet (attempt %d)', attempt)
+    Util.log('remote server not answering through the ui proxy yet (attempt %d)', attempt)
     Proc.sleep(300)
   end
   if not control then
-    local tail = Proxy.log_tail(handle)
-    Proxy.stop(handle)
-    state.proxy = nil
+    local tail = UiProxy.log_tail(handle)
+    UiProxy.stop(handle)
+    state.ui_proxy = nil
     state.info = nil
-    fail(('the remote nvim server did not answer through the reconnect proxy '
+    fail(('the remote nvim server did not answer through the ui proxy '
       .. 'at 127.0.0.1:%d after %ds.\n%s/server.log on the remote and '
       .. ':SshDevLog may help.\n%s'):format(
       handle.ports.listen,
@@ -748,7 +748,7 @@ local function run_attach_proxy(cfg, parsed, layout, rport)
   end
   state.control = control
   Util.log(
-    'tunnel up through the reconnect proxy: 127.0.0.1:%d -> %s:127.0.0.1:%d',
+    'tunnel up through the ui proxy: 127.0.0.1:%d -> %s:127.0.0.1:%d',
     handle.ports.listen,
     parsed.dest,
     rport
@@ -759,8 +759,8 @@ local function run_attach_proxy(cfg, parsed, layout, rport)
   Util.status('attaching to the remote server ...')
   local ok, aerr = pcall(attach_ui, cfg, ('127.0.0.1:%d'):format(handle.ports.listen))
   if not ok then
-    Proxy.stop(handle)
-    state.proxy = nil
+    UiProxy.stop(handle)
+    state.ui_proxy = nil
     state.info = nil
     close_control_channel()
     fail(aerr)
@@ -774,7 +774,7 @@ end
 local function run_attach(cfg, parsed, layout, rport)
   local strategy = attach_strategy(cfg.attach or 'auto', ui_kind())
   if strategy == 'connect' and cfg.reconnect and vim.fn.exists(':connect') == 2 then
-    return run_attach_proxy(cfg, parsed, layout, rport)
+    return run_attach_ui_proxy(cfg, parsed, layout, rport)
   end
 
   if state.tunnel then
@@ -789,7 +789,7 @@ local function run_attach(cfg, parsed, layout, rport)
     lport = lbase
     Util.log('reusing the existing tunnel at 127.0.0.1:%d', lbase)
     -- A tunnel this session did not start cannot be given a new `-R`: keep
-    -- the bootstrap reverse forward as the proxy's carrier (it lives until
+    -- the bootstrap reverse forward as the UI proxy's carrier (it lives until
     -- :SshDevStop / VimLeavePre, like the reused tunnel itself).
   else
     lport = select(1, Ssh.pick_local_port(lbase))
@@ -799,7 +799,7 @@ local function run_attach(cfg, parsed, layout, rport)
     if lport ~= lbase then
       Util.log('port %d is busy; the new tunnel uses %d', lbase, lport)
     end
-    reverse = release_proxy_forward(parsed)
+    reverse = release_net_proxy_forward(parsed)
     state.tunnel = Ssh.start_tunnel(cfg, parsed, lport, rport, reverse)
   end
 
@@ -1080,15 +1080,15 @@ end
 ---the rest of the flow (before ensure/install/start, so the exported
 ---variables reach every remote step and the server's process environment).
 ---
----The CLIENT proxy's reverse forward is opened first: the nvim download and
+---The net proxy's reverse forward is opened first: the nvim download and
 ---the plugin install are the first remote steps that need the network, and
----they only reach the proxy through that forward.
+---they only reach the net proxy through that forward.
 ---@param cfg table
 ---@param parsed table
 ---@param layout table
----@return boolean proxy_forward_started true when this flow opened the forward
+---@return boolean net_proxy_forward_started true when this flow opened the forward
 local function prepare_remote_env(cfg, parsed, layout)
-  local started = start_proxy_forward(cfg, parsed, layout)
+  local started = start_net_proxy_forward(cfg, parsed, layout)
   if cfg.env_on_connect ~= false then
     Env.load(cfg, parsed, layout)
   end
@@ -1228,7 +1228,7 @@ function M.install(opts)
     if not cfg then
       return
     end
-    local proxy_forward_started = prepare_remote_env(cfg, parsed, layout)
+    local net_proxy_forward_started = prepare_remote_env(cfg, parsed, layout)
     Util.status(('preparing nvim %s on the remote ...'):format(layout.nvim_version))
     local info, ierr = Bootstrap.ensure(cfg, parsed, layout, probe)
     if not info then
@@ -1267,8 +1267,8 @@ function M.install(opts)
 
     -- no session follows: a forward this flow opened is a detached ssh job
     -- and must not outlive the command (one belonging to a live session stays)
-    if proxy_forward_started then
-      stop_proxy_forward()
+    if net_proxy_forward_started then
+      stop_net_proxy_forward()
     end
     Util.notify(
       ('nvim profile "%s" is ready — :SshDevConnect to start a server'):format(layout.nvim_profile_key)
@@ -1289,7 +1289,7 @@ function M.sync(opts)
     if not cfg then
       return
     end
-    local proxy_forward_started = prepare_remote_env(cfg, parsed, layout)
+    local net_proxy_forward_started = prepare_remote_env(cfg, parsed, layout)
     local info, ierr = Bootstrap.ensure(cfg, parsed, layout, probe)
     if not info then
       fail(ierr)
@@ -1330,8 +1330,8 @@ function M.sync(opts)
     if not commit then
       fail(cerr)
     end
-    if proxy_forward_started then
-      stop_proxy_forward()
+    if net_proxy_forward_started then
+      stop_net_proxy_forward()
     end
     Util.notify(
       ('synced nvim profile "%s" (%s) — use :SshDevConnect! to restart the server'):format(
@@ -1569,7 +1569,7 @@ end
 function M.stop(opts)
   -- Typed inside the ATTACHED remote UI this command used to run in the
   -- remote server, where it found no local session and did nothing. The
-  -- tunnel, the proxy and the server handle live HERE.
+  -- tunnel, the UI proxy and the server handle live HERE.
   if M.forward_to_client('SshDevStop', opts) then
     return
   end
@@ -1580,12 +1580,12 @@ function M.stop(opts)
       state.tunnel.kill()
       state.tunnel = nil
     end
-    if state.proxy then
-      Proxy.stop(state.proxy)
-      state.proxy = nil
+    if state.ui_proxy then
+      UiProxy.stop(state.ui_proxy)
+      state.ui_proxy = nil
     end
     close_control_channel()
-    stop_proxy_forward()
+    stop_net_proxy_forward()
     Forward.kill()
     Env.clear()
     local info = state.info
@@ -1640,7 +1640,7 @@ function M.status(opts)
 
     if state.info then
       local info = state.info
-      local up = (state.tunnel and state.tunnel.alive) or state.attached or Proxy.alive(state.proxy)
+      local up = (state.tunnel and state.tunnel.alive) or state.attached or UiProxy.alive(state.ui_proxy)
       lines[#lines + 1] = ('session: %s'):format(info.dest)
       lines[#lines + 1] = ('workspace: %s'):format(info.workspace)
       lines[#lines + 1] = ('workspace profile: %s'):format(info.workspace_profile)
@@ -1650,8 +1650,8 @@ function M.status(opts)
         info.lport or -1,
         info.rport or -1
       )
-      if info.proxy then
-        lines[#lines + 1] = Proxy.status_line(info.proxy) or 'reconnect proxy: stopped'
+      if info.ui_proxy then
+        lines[#lines + 1] = UiProxy.status_line(info.ui_proxy) or 'ui proxy: stopped'
         lines[#lines + 1] = ('reconnect: %s'):format(
           state.reconnected and 'used (the UI re-attached at least once)' or 'armed'
         )
@@ -1684,7 +1684,7 @@ function M.status(opts)
       lines[#lines + 1] = 'no active local session (remote servers may still be running)'
     end
 
-    local proxyline = ProxyFwd.status_line(state.proxy_fwd, cfg)
+    local proxyline = NetProxy.status_line(state.net_proxy_fwd, cfg)
     if proxyline then
       lines[#lines + 1] = proxyline
     end
@@ -1828,7 +1828,7 @@ end
 
 ---Kill the local tunnel handle (VimLeavePre), except right after a
 ---successful :connect, where the local server is detached and keeps running
----(headless). The user forwards, the reconnect proxy and the control channel
+---(headless). The user forwards, the UI proxy and the control channel
 ---share the session's lifecycle.
 function M.teardown_local()
   Util.set_message_mirror(nil)
@@ -1840,12 +1840,12 @@ function M.teardown_local()
     state.tunnel.kill()
     state.tunnel = nil
   end
-  if state.proxy then
-    Proxy.stop(state.proxy)
-    state.proxy = nil
+  if state.ui_proxy then
+    UiProxy.stop(state.ui_proxy)
+    state.ui_proxy = nil
   end
   close_control_channel()
-  stop_proxy_forward()
+  stop_net_proxy_forward()
   Forward.kill()
   Env.clear()
 end
@@ -1855,9 +1855,9 @@ function M.state()
   return {
     info = state.info and vim.deepcopy(state.info) or nil,
     tunnel_alive = state.tunnel and state.tunnel.alive or false,
-    proxy_alive = state.proxy ~= nil and Proxy.alive(state.proxy),
+    ui_proxy_alive = state.ui_proxy ~= nil and UiProxy.alive(state.ui_proxy),
     reconnected = state.reconnected,
-    proxy_forward_alive = state.proxy_fwd ~= nil and state.proxy_fwd.alive == true,
+    net_proxy_forward_alive = state.net_proxy_fwd ~= nil and state.net_proxy_fwd.alive == true,
     forward = Forward.applied(),
   }
 end

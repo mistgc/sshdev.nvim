@@ -40,9 +40,9 @@ The remote state is split into two levels:
 What sshdev.nvim does for a workspace:
 
 1. Ensures a Neovim release matching your local version exists under
-   `<remote_root>/nvim-bins/<nvim-version>/` (downloading through `proxy` /
-   `download_mirror` if configured; a proxy on YOUR machine is first
-   exposed to the server with `ssh -R`, see |sshdev-proxy|). The nvim
+   `<remote_root>/nvim-bins/<nvim-version>/` (downloading through `net_proxy` /
+   `download_mirror` if configured; a net proxy on YOUR machine is first
+   exposed to the server with `ssh -R`, see |sshdev-net-proxy|). The nvim
    profile links to it with
    `nvim-bin -> ../../nvim-bins/<nvim-version>`.
 2. Uploads |stdpath()|'s "config" into the nvim profile, respecting
@@ -254,7 +254,7 @@ detaches first, the attach fails, and the process ends -- which makes
 	"command"   do not attach; just report the command to run
 
 ==============================================================================
-RECONNECTING					*sshdev-reconnect*
+UI PROXY (RECONNECT)			*sshdev-ui-proxy* *sshdev-reconnect*
 
 A direct |:connect| channel is the UI client's *server* channel: when the SSH
 tunnel dies (network flap, VPN reconnect, laptop suspend), the UI client gets
@@ -262,7 +262,7 @@ EOF and nvim exits the whole local process. `reconnect` (default on) avoids
 that by attaching through a small local relay instead of directly into the
 tunnel: >
 
-	local UI  --:connect-->  127.0.0.1:<port>   [reconnect proxy]
+	local UI  --:connect-->  127.0.0.1:<port>   [UI proxy]
 	                            |  owns: ssh -N -L <ui> -L <control>
 	                            v
 	                     remote nvim --headless --listen
@@ -273,6 +273,10 @@ while the network is down), reconnects to the remote server and replays the
 UI attach there. The remote server sees a new UI attach and sends a full
 screen; the local UI just gets a normal redraw. The remote server and its
 session are untouched, so the next screen is exactly where you left off.
+
+This is the UI proxy (`scripts/ui_proxy.lua`, managed by
+`lua/sshdev/ui_proxy.lua`). It is not the net proxy configured with
+`net_proxy` / `net_proxy_*`, which routes remote outbound traffic.
 
 The local nvim server is detached by |:connect| and keeps running headless;
 it re-opens the RPC control channel after the reconnect and re-applies
@@ -441,7 +445,7 @@ CLIENT-OWNED COMMANDS IN THE ATTACHED SESSION		*sshdev-attached-commands*
 
 With the default "connect" attach, commands typed after
 |:SshDevConnect| run in the REMOTE nvim. Some commands, however, only
-make sense on the CLIENT: it owns the ssh tunnel, the reconnect proxy,
+make sense on the CLIENT: it owns the ssh tunnel, the UI proxy,
 the user forwards and the remote server process, and its filesystem has
 the config, the history and the profiles. Running them in the remote
 server used to fail or, worse, report "no active session" and do
@@ -531,22 +535,22 @@ on top of it) is logged on every connect (`:SshDevLog`, "remote PATH:
 ..."), and :checkhealth sshdev reports the configured list.
 
 ==============================================================================
-CLIENT-SIDE PROXY					*sshdev-proxy*
+NET PROXY					*sshdev-net-proxy*
 
-`proxy` names a proxy on YOUR machine -- usually a desktop proxy tool
-bound to loopback. Such an address means nothing on the server, so
+`net_proxy` names the outbound proxy on YOUR machine -- usually a desktop
+proxy tool bound to loopback. Such an address means nothing on the server, so
 sshdev exposes it there with a reverse forward (started before the first
 network use, then carried by the session's own tunnel): >
 
 	client                                     server
-	  proxy 127.0.0.1:7890  == ssh -R ==>  127.0.0.1:<rport>
+	  net proxy 127.0.0.1:7890 == ssh -R ==> 127.0.0.1:<rport>
 	                                        ^
 	                                        |
 	  http_proxy = https_proxy = all_proxy = http://127.0.0.1:<rport>
 <
 The server only listens on its own loopback, so no sshd option
 (GatewayPorts) is needed and nothing is reachable from outside that
-host. `<rport>` comes from the destination + workspace (|proxy_remote_port|)
+host. `<rport>` comes from the destination + workspace (|net_proxy_remote_port|)
 and stays the same across reconnects.
 
 What uses the tunnel:
@@ -562,14 +566,14 @@ What uses the tunnel:
 
 Variables: `http_proxy`, `https_proxy`, `all_proxy` and their upper-case
 spellings; a `socks5://` proxy sets `all_proxy` only, written as
-`socks5h://` so names resolve on the client. `proxy_no_proxy` fills
+`socks5h://` so names resolve on the client. `net_proxy_no_proxy` fills
 `no_proxy` / `NO_PROXY`. An explicit value in the workspace env.txt
 (|sshdev-env|) is exported AFTER the injected one and therefore wins.
 
 The forward rides on the same tunnel the UI uses: with `reconnect = true`
 (|sshdev-reconnect|) a network drop rebuilds it together with the UI tunnel;
-without it the forward dies with the tunnel and the remote keeps a proxy
-URL that nothing listens on until the next connect. A proxy that is not
+without it the forward dies with the tunnel and the remote keeps a net proxy
+URL that nothing listens on until the next connect. A net proxy that is not
 running at connect time is harmless (ssh binds the reverse port anyway).
 
 Verify from the attached session: >
@@ -577,9 +581,13 @@ Verify from the attached session: >
 	:echo $http_proxy
 	:terminal curl -sS https://api.github.com
 <
-:SshDevStatus shows `client proxy: ... -> remote 127.0.0.1:<rport>`, and
+:SshDevStatus shows `net proxy: ... -> remote 127.0.0.1:<rport>`, and
 a server whose tunnel is gone warns through the re-opened control
 channel. :checkhealth sshdev reports the mode ("tunnel" or "direct").
+
+The net proxy is unrelated to the UI proxy (`scripts/ui_proxy.lua`), the
+local msgpack-RPC relay enabled by `reconnect`. The UI proxy never routes
+outbound HTTP/SOCKS traffic.
 
 ==============================================================================
 ==============================================================================
@@ -712,11 +720,11 @@ Setup with defaults (all keys optional): >
 	  auth = 'auto',       -- "auto" (key first, password fallback) | "password" | "key"
 	  remote_root = '~/.sshdev.nvim',
 	  nvim_version = 'auto',       -- "auto" | "v0.12.6" | "nightly" | "stable"
-	  proxy = 'http://127.0.0.1:7890', -- a proxy on THIS machine
-	  proxy_forward = 'auto',      -- "auto" | true | false
-	  proxy_remote_port = 'auto',  -- "auto" | 1-65535
-	  proxy_env = true,            -- export http_proxy/... on the remote
-	  proxy_no_proxy = 'localhost,127.0.0.1,::1',
+	  net_proxy = 'http://127.0.0.1:7890', -- net proxy on THIS machine
+	  net_proxy_forward = 'auto',      -- "auto" | true | false
+	  net_proxy_remote_port = 'auto',  -- "auto" | 1-65535
+	  net_proxy_env = true,            -- export http_proxy/... on the remote
+	  net_proxy_no_proxy = 'localhost,127.0.0.1,::1',
 	  download_mirror = 'https://github.com/neovim/neovim/releases/download',
 	  headless_commands = { 'Lazy! restore' },
 	  excludes = { '.git', '.github' },
@@ -753,33 +761,38 @@ nvim_version ~
 	"auto" (default) installs the release matching your local nvim.
 	Dev builds fall back to "nightly" with a warning.
 
-proxy ~
-	URL of a proxy running on YOUR machine: "http://127.0.0.1:7890",
+	The old net proxy options `proxy`, `proxy_forward`,
+	`proxy_remote_port`, `proxy_env` and `proxy_no_proxy` were renamed to
+	the `net_proxy*` names below. They are rejected at setup with a rename
+	error; no old alias is accepted.
+
+net_proxy ~
+	URL of the net proxy running on YOUR machine: "http://127.0.0.1:7890",
 	"socks5://127.0.0.1:1080", ... A loopback host is tunnelled to the
-	server with `ssh -R` and the remote's proxy variables are pointed at
+	server with `ssh -R` and the remote's net proxy variables are pointed at
 	the tunnel, so remote downloads, plugin installs, LSP/`:terminal`
 	children and every remote script use it. A host the SERVER can reach
-	itself is used as-is (no tunnel). See |sshdev-proxy|.
+	itself is used as-is (no tunnel). See |sshdev-net-proxy|.
 
-proxy_forward ~
+net_proxy_forward ~
 	"auto" (default): tunnel a loopback proxy, use a non-loopback one
 	as-is. true: always tunnel. false: never tunnel (the URL then only
 	affects the nvim download, which is all older versions did).
 
-proxy_remote_port ~
+net_proxy_remote_port ~
 	Remote loopback port for that reverse forward. "auto" (default)
 	derives it from destination + workspace (20000-39999), stable across
 	reconnects; a busy port falls through to the next one. A number pins
 	it.
 
-proxy_env ~
+net_proxy_env ~
 	true (default): export http_proxy / https_proxy / all_proxy (and the
-	upper-case spellings, plus proxy_no_proxy) into every remote script
+	upper-case spellings, plus net_proxy_no_proxy) into every remote script
 	and into the running server. false: create the tunnel only and set
 	the variables yourself in env.txt (an env.txt value always wins over
 	the injected one).
 
-proxy_no_proxy ~
+net_proxy_no_proxy ~
 	NO_PROXY for the injected variables (default
 	"localhost,127.0.0.1,::1"), so remote-local services never travel
 	through the tunnel.
@@ -830,7 +843,7 @@ attach ~
 
 reconnect ~
 	Default true: the `connect` attach strategy runs through a local
-	reconnect proxy that keeps the UI alive when the SSH/network link
+	UI proxy that keeps the UI alive when the SSH/network link
 	drops, rebuilds the tunnel and replays the UI attach; the remote
 	session continues without a restart. The control channel and
 	forward.txt are re-applied after the reconnect (see
@@ -887,7 +900,7 @@ the remote server log is `<workspace-profile>/server.log`.
   passes, contiguously part of the same connect). If it still fails, the
   profile stays un-ready and `:SshDevConnect!` retries from where it stopped;
   nothing is pinned as `.ready` while `require()` of a plugin fails.
-- The network dropped and the screen froze -- the reconnect proxy is
+- The network dropped and the screen froze -- the UI proxy is
   rebuilding the tunnel (terminal title: "reconnecting…"); the session on the
   remote host is untouched. If the remote server itself stopped the local UI
   exits instead. See |sshdev-reconnect| and `:SshDevLog`.

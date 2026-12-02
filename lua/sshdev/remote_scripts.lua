@@ -139,7 +139,7 @@ set -eu
 ROOT='{{ROOT}}'
 VERSION='{{VERSION}}'
 MIRROR='{{MIRROR}}'
-PROXY='{{PROXY}}'
+NET_PROXY='{{NET_PROXY}}'
 NP='{{NP}}'
 AUTO_NP='{{AUTO_NP}}'
 WS_PROFILE='{{WS_PROFILE}}'
@@ -198,8 +198,8 @@ if [ "$BIN_OK" = 'no' ]; then
     TMP="$ROOT/.nvim-download.$$"
     rm -rf "$TMP"
     mkdir -p "$TMP"
-    if [ -n "$PROXY" ]; then
-      http_proxy="$PROXY" https_proxy="$PROXY" all_proxy="$PROXY" \
+    if [ -n "$NET_PROXY" ]; then
+      http_proxy="$NET_PROXY" https_proxy="$NET_PROXY" all_proxy="$NET_PROXY" \
         curl --fail --location --silent --show-error --retry 3 \
           --connect-timeout 20 --max-time 900 -o "$TMP/nvim.tar.gz" "$URL"
     else

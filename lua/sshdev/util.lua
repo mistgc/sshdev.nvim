@@ -382,9 +382,9 @@ function M.remote_port(dest, ws)
   return 20000 + djb2('R:' .. dest .. '/' .. ws) % 20000
 end
 
----Deterministic remote loopback port for the client-proxy reverse forward,
+---Deterministic remote loopback port for the net-proxy reverse forward,
 ---in [20000, 39999] (a separate namespace from the nvim server port).
-function M.proxy_remote_port(dest, ws)
+function M.net_proxy_remote_port(dest, ws)
   return 20000 + djb2('P:' .. dest .. '/' .. ws) % 20000
 end
 

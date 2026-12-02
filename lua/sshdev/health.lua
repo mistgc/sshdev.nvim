@@ -60,24 +60,26 @@ function M.check()
   else
     vim.health.info('no destination configured yet: :SshDevConnect opens the picker, or set setup({ host = "user@host" })')
   end
-  if cfg.proxy then
-    local ProxyFwd = require('sshdev.proxy_forward')
-    local mode = ProxyFwd.mode(cfg)
+  if cfg.net_proxy then
+    local NetProxy = require('sshdev.net_proxy')
+    local mode = NetProxy.mode(cfg)
     if mode == 'tunnel' then
-      vim.health.ok(('proxy: %s -- client-local, exposed on the remote loopback through an '
-        .. 'ssh -R forward (proxy_remote_port = %s)'):format(
-        cfg.proxy,
-        tostring(cfg.proxy_remote_port)
+      vim.health.ok(('net proxy: %s -- client-local, exposed on the remote loopback through an '
+        .. 'ssh -R forward (net_proxy_remote_port = %s)'):format(
+        cfg.net_proxy,
+        tostring(cfg.net_proxy_remote_port)
       ))
       if vim.fn.executable('ssh') == 1 then
         vim.health.info('the reverse forward needs no sshd change: it listens on the remote loopback only')
       end
     elseif mode == 'direct' then
-      vim.health.ok(('proxy: %s -- used as-is on the remote (not tunnelled from this machine)')
-        :format(cfg.proxy))
+      vim.health.ok(('net proxy: %s -- used as-is on the remote (not tunnelled from this machine)')
+        :format(cfg.net_proxy))
     end
-    if mode ~= 'off' and cfg.proxy_env == false then
-      vim.health.info('proxy env: not injected (proxy_env = false); set the variables in env.txt')
+    if mode ~= 'off' and cfg.net_proxy_env == false then
+      vim.health.info(
+        'net proxy env: not injected (net_proxy_env = false); set the variables in env.txt'
+      )
     end
   end
   if cfg.nvim_version ~= 'auto' then

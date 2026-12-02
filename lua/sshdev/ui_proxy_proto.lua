@@ -1,6 +1,6 @@
---- Msgpack-RPC framing helpers for the local UI reconnect proxy.
+--- Msgpack-RPC framing helpers for the local UI proxy.
 ---
---- The proxy (`scripts/ui_proxy.lua`) relays the msgpack-RPC stream between a
+--- The UI proxy (`scripts/ui_proxy.lua`) relays the msgpack-RPC stream between a
 --- local UI client (nvim's builtin TUI, attached with |:connect|) and the
 --- remote nvim server. It never re-encodes forwarded bytes: these helpers are
 --- only used on the paths that must inspect or synthesize messages:

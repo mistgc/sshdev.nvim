@@ -91,11 +91,11 @@ end
 ---@return string
 function M.script_prologue(cfg, parsed)
   local Env = require('sshdev.env') -- lazy: env.lua requires this module
-  local ProxyFwd = require('sshdev.proxy_forward') -- lazy, same reason
-  -- order: the tunnelled client proxy first, then the workspace's env.txt
+  local NetProxy = require('sshdev.net_proxy') -- lazy, same reason
+  -- order: the tunnelled net proxy first, then the workspace's env.txt
   -- (an explicit http_proxy=... there overrides the injected one), then the
   -- tool PATH augmentation on top of whatever PATH came out of that
-  return ProxyFwd.script_prefix(parsed)
+  return NetProxy.script_prefix(parsed)
     .. Env.script_prefix(parsed)
     .. Scripts.path_augment(cfg.remote_path_prepend)
 end
@@ -296,10 +296,10 @@ end
 ---{ job, alive, exit_code, kill(), stderr_tail(), ...meta }.
 ---
 ---meta.quiet suppresses the per-line log of ssh's stderr (the reverse
----proxy forward runs with `-v`, whose debug chatter would flood the log).
+---net proxy forward runs with `-v`, whose debug chatter would flood the log).
 ---Either way the stderr is scanned for ssh's `-R` verdict -- the only
 ---POSITIVE confirmation a reverse forward gets: `remote forward success`
----/ `remote port forwarding failed` (see sshdev.proxy_forward).
+---/ `remote port forwarding failed` (see sshdev.net_proxy).
 ---@param cfg table
 ---@param parsed table
 ---@param args string[] full argv for the tunnel ssh
@@ -362,9 +362,9 @@ local function spawn_detached_tunnel(cfg, parsed, args, meta)
 end
 
 ---argv for the session tunnel: `ssh -N -L 127.0.0.1:lport -> 127.0.0.1:rport`,
----plus optional extra forwards (the reconnect proxy adds a second `-L` for
+---plus optional extra forwards (the UI proxy adds a second `-L` for
 ---the client control channel) and optional REVERSE forwards (the tunnelled
----client proxy is a `-R` to the remote's loopback). Pure (spawns nothing),
+---net proxy is a `-R` to the remote's loopback). Pure (spawns nothing),
 ---so the argument construction is unit-testable.
 ---@param cfg table
 ---@param parsed table
@@ -403,13 +403,13 @@ function M.tunnel_args(cfg, parsed, lport, rport, extra, reverse)
   return args
 end
 
----argv for the reconnect proxy's tunnel: the UI stream forward plus the
+---argv for the UI proxy's tunnel: the UI stream forward plus the
 ---control-channel forward, both on loopback, plus the reverse forwards the
----session needs (the tunnelled client proxy).
+---session needs (the tunnelled net proxy).
 ---
 ---The reverse forward lives HERE, and not in a separate ssh process,
 ---because scripts/ui_proxy.lua rebuilds this exact argv after a network
----drop: the proxy then comes back together with the UI tunnel instead of
+---drop: the UI proxy then comes back together with the UI tunnel instead of
 ---leaving the remote server pointing at a closed port.
 ---@param cfg table
 ---@param parsed table
@@ -418,7 +418,7 @@ end
 ---@param rport integer remote listen port
 ---@param reverse table[]|nil reverse forwards { rport, host, port }
 ---@return string[] args
-function M.proxy_tunnel_args(cfg, parsed, lport, cport, rport, reverse)
+function M.ui_proxy_tunnel_args(cfg, parsed, lport, cport, rport, reverse)
   return M.tunnel_args(cfg, parsed, lport, rport, { { cport, rport } }, reverse)
 end
 
@@ -440,19 +440,19 @@ function M.start_tunnel(cfg, parsed, lport, rport, reverse)
   })
 end
 
----argv for the BOOTSTRAP reverse forward of the client proxy:
+---argv for the BOOTSTRAP reverse forward of the net proxy:
 ---`ssh -N -R 127.0.0.1:rport -> 127.0.0.1:cport`.
 ---
 ---`-v` is deliberate: it is the only way ssh reports a reverse forward
 ---succeeding (`remote forward success for: listen ...`), which
----|sshdev.proxy_forward| waits for before the remote download uses the
----proxy. Pure, so the argv is unit-testable.
+---|sshdev.net_proxy| waits for before the remote download uses it.
+---Pure, so the argv is unit-testable.
 ---@param cfg table
 ---@param parsed table
 ---@param rport integer remote loopback port to listen on
----@param cport integer client port of the proxy
+---@param cport integer client port of the net proxy
 ---@return string[] args
-function M.proxy_forward_args(cfg, parsed, rport, cport)
+function M.net_proxy_forward_args(cfg, parsed, rport, cport)
   local args = base_args(cfg, parsed, cfg.ssh_bin, 'ssh')
   vim.list_extend(args, {
     '-v',
@@ -469,16 +469,16 @@ function M.proxy_forward_args(cfg, parsed, rport, cport)
   return args
 end
 
----Start the bootstrap reverse forward (see |proxy_forward_args|).
+---Start the bootstrap reverse forward (see |net_proxy_forward_args|).
 ---Returns a handle with .rport / .client_port; the caller watches
----.forward_ok / .forward_error (see sshdev.proxy_forward.start).
+---.forward_ok / .forward_error (see sshdev.net_proxy.start).
 ---@param cfg table
 ---@param parsed table
 ---@param rport integer
 ---@param cport integer
 ---@return table handle (`quiet`: `-v` chatter does not reach the log)
-function M.start_proxy_forward(cfg, parsed, rport, cport)
-  local args = M.proxy_forward_args(cfg, parsed, rport, cport)
+function M.start_net_proxy_forward(cfg, parsed, rport, cport)
+  local args = M.net_proxy_forward_args(cfg, parsed, rport, cport)
   return spawn_detached_tunnel(cfg, parsed, args, {
     dest = parsed.dest,
     rport = rport,

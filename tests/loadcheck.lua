@@ -25,8 +25,8 @@ local modules = {
   'sshdev.env',
   'sshdev.history',
   'sshdev.picker',
-  'sshdev.proxy',
-  'sshdev.proxy_proto',
+  'sshdev.ui_proxy',
+  'sshdev.ui_proxy_proto',
   'sshdev.session',
   'sshdev.health',
   'sshdev',
@@ -52,7 +52,7 @@ else
   print(('FAIL: scripts/remote_session.lua: %s'):format(tostring(err)))
 end
 
--- the reconnect proxy is a standalone nvim script: it must at least compile
+-- the UI proxy is a standalone nvim script: it must at least compile
 local pok, perr = loadfile(root .. '/scripts/ui_proxy.lua')
 if pok then
   print('OK:   scripts/ui_proxy.lua (compiles)')

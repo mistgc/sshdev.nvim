@@ -109,14 +109,14 @@ configured tool directories are prepended on top of it — the final value is
 ssh/scp child; `Ssh` merges it with `Auth.env()` and **auth keys win**, so the
 askpass mechanism cannot be overridden.
 
-### Proxy variables (a second, plugin-owned prefix)
+### Net proxy variables (a second, plugin-owned prefix)
 
-A tunnelled client proxy ([remote-connection.md](remote-connection.md) §8.7)
+A tunnelled net proxy ([remote-connection.md](remote-connection.md) §8.7)
 contributes its own prefix *ahead* of the env.txt one, so an explicit value
 in `env.txt` wins:
 
 ```sh
-export http_proxy='http://127.0.0.1:23123'   # ProxyFwd.script_prefix
+export http_proxy='http://127.0.0.1:23123'   # NetProxy.script_prefix
 export https_proxy='http://127.0.0.1:23123'
 export ALL_PROXY='http://127.0.0.1:23123'
 export NO_PROXY='localhost,127.0.0.1,::1'
@@ -124,10 +124,10 @@ export http_proxy='http://corp-proxy:3128'   # env.txt (wins)
 export PATH=...
 ```
 
-The runtime push follows the same order: `ProxyFwd.push` runs before
+The runtime push follows the same order: `NetProxy.push` runs before
 `Env.push` on every connect/attach, so a server that is already running ends
-up with the env.txt value too. `proxy_env = false` disables the proxy prefix
-entirely (the tunnel alone remains).
+up with the env.txt value too. `net_proxy_env = false` disables the net proxy
+prefix entirely (the tunnel alone remains).
 
 ## 4. Connect flow
 
@@ -272,10 +272,10 @@ config upload or plugin reinstall.
 - **The variable exists on the remote command but not in `vim.env`** — the
   command ran before the runtime push; reconnect or restart the server.
 - **`http_proxy` points at `127.0.0.1:<odd port>` instead of my proxy** — that
-  is the client proxy's reverse-forward port on the server
+  is the net proxy's reverse-forward port on the server
   ([remote-connection.md](remote-connection.md) §8.7). Override it with an
   explicit `http_proxy=` line in `env.txt`, or turn the injection off with
-  `proxy_env = false`.
+  `net_proxy_env = false`.
 
 ## 11. Source index
 
@@ -285,7 +285,7 @@ config upload or plugin reinstall.
 | `lua/sshdev/ssh.lua` | script prologue (env.txt exports + PATH augmentation), local ssh/scp env overlay, remote `chmod`, runtime PATH push |
 | `lua/sshdev/remote_scripts.lua` | `env_fetch`, `env_prepare`, `env_chmod`, `start` key manifest, PATH augmentation fragment |
 | `lua/sshdev/bootstrap.lua` | renders `ENV_KEYS` into the start script |
-| `lua/sshdev/proxy_forward.lua` | proxy URL parsing, the reverse-forward port choice, the proxy env prefix and its runtime push |
+| `lua/sshdev/net_proxy.lua` | net proxy URL parsing, the reverse-forward port choice, the net proxy env prefix and its runtime push |
 | `lua/sshdev/session.lua` | `load_env`, `:SshDevEnv` flow, remote-triggered apply, attach-time push |
 | `lua/sshdev/layout.lua` | `<workspace-profile>/env.txt` path |
 | `lua/sshdev/config.lua` | `env_on_connect` |

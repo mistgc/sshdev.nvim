@@ -1,4 +1,4 @@
---- Local RPC reconnect proxy management.
+--- Local RPC UI proxy management.
 ---
 --- `:SshDevConnect` normally hands the builtin TUI to the remote server with
 --- |:connect|. That channel is the UI client's *server* channel: when the
@@ -6,18 +6,18 @@
 --- (`exit_on_closed_chan()`), taking the whole local nvim process with it.
 ---
 --- With `reconnect` enabled (the default) the attach goes through a small
---- local relay (`scripts/ui_proxy.lua`, a detached headless nvim) instead:
+--- UI proxy (`scripts/ui_proxy.lua`, a detached headless nvim) instead:
 ---
----   UI client --:connect--> 127.0.0.1:<listen>  [proxy]  <-- ssh -L --> remote
+---   UI client --:connect--> 127.0.0.1:<listen>  [UI proxy]  <-- ssh -L --> remote
 ---
---- The proxy owns the ssh tunnel and the UI's channel is the local relay
---- socket, which never closes. When the tunnel dies the proxy rebuilds it,
+--- The UI proxy owns the ssh tunnel and the UI's channel is the local proxy
+--- socket, which never closes. When the tunnel dies the UI proxy rebuilds it,
 --- connects a fresh upstream and replays the UI's own `nvim_ui_attach`
 --- parameters there. The remote server sees a new UI attach and sends a full
 --- screen; the local UI client sees a normal redraw and the session continues
 --- untouched. `reconnect = false` keeps the direct |:connect| behaviour.
 ---
---- This module only starts/stops that proxy process and waits until its
+--- This module only starts/stops that UI proxy process and waits until its
 --- listeners are ready; all reconnect logic lives in `scripts/ui_proxy.lua`.
 
 local Auth = require('sshdev.auth')
@@ -32,10 +32,10 @@ local M = {}
 
 ---One start attempt per candidate port block.
 local MAX_ATTEMPTS = 6
----How long the proxy process may take to bind its listener + write ready.
+---How long the UI proxy process may take to bind its listener + write ready.
 local READY_TIMEOUT_MS = 10000
 
----Directory for per-proxy logs and readiness markers.
+---Directory for per-UI-proxy logs and readiness markers.
 ---@return string? dir
 ---@return string? err
 local function cache_dir()
@@ -124,14 +124,14 @@ local function kill_job(job)
   pcall(vim.fn.jobstop, job)
 end
 
----Environment for the proxy process itself: the workspace's injected
+---Environment for the UI proxy process itself: the workspace's injected
 ---variables plus the askpass overlay, so the tunnel it (re)spawns can
 ---authenticate without a terminal.
 ---@param cfg table
 ---@param parsed table
 ---@return table|nil env
 ---@return string? err
-local function proxy_env(cfg, parsed)
+local function ui_proxy_job_env(cfg, parsed)
   local ok, auth_env = pcall(Auth.env, cfg, parsed)
   if not ok then
     return nil, tostring(auth_env)
@@ -139,7 +139,7 @@ local function proxy_env(cfg, parsed)
   return Util.merge_env(Env.spawn_overlay(parsed), auth_env), nil
 end
 
----Start one proxy on the given ports. Runs inside a flow.
+---Start one UI proxy on the given ports. Runs inside a flow.
 ---@param cfg table
 ---@param parsed table
 ---@param ports table
@@ -164,9 +164,9 @@ local function start_on_ports(cfg, parsed, ports, rport, env, reverse)
   end
 
   local token = new_token()
-  local ready = Util.fs_join(dir, ('proxy-%s.ready'):format(token))
-  local log = Util.fs_join(dir, ('proxy-%s.log'):format(token))
-  -- the log is created/truncated by the proxy itself; remove leftovers
+  local ready = Util.fs_join(dir, ('ui-proxy-%s.ready'):format(token))
+  local log = Util.fs_join(dir, ('ui-proxy-%s.log'):format(token))
+  -- the log is created/truncated by the UI proxy itself; remove leftovers
   pcall(uv.fs_unlink, ready)
 
   local lua_path = table.concat({
@@ -181,23 +181,23 @@ local function start_on_ports(cfg, parsed, ports, rport, env, reverse)
     admin = ports.admin,
     rport = rport,
     -- the detached local server (:connect detaches it from the UI client)
-    -- that spawned this proxy; the proxy reaps it when the session really
+    -- that spawned this UI proxy; the UI proxy reaps it when the session really
     -- ends, so a headless orphan never survives the UI
     parent_pid = vim.fn.getpid(),
-    -- the tunnelled client proxy rides on this tunnel: scripts/ui_proxy.lua
+    -- the tunnelled net proxy rides on this tunnel: scripts/ui_proxy.lua
     -- rebuilds the whole argv after a network drop, so the reverse forward
     -- comes back with the UI instead of dying with a separate ssh process
-    ssh_argv = Ssh.proxy_tunnel_args(cfg, parsed, ports.tunnel, ports.control, rport, reverse),
+    ssh_argv = Ssh.ui_proxy_tunnel_args(cfg, parsed, ports.tunnel, ports.control, rport, reverse),
     log = log,
     ready = ready,
     token = token,
     lua_path = lua_path,
     title = ('sshdev: reconnecting to %s…'):format(Util.format_dest(parsed)),
-    debug = vim.env.SSHDEV_PROXY_DEBUG == '1',
+    debug = vim.env.SSHDEV_UI_PROXY_DEBUG == '1',
   }
 
   local job_env = vim.tbl_extend('force', env or {}, {
-    SSHDEV_PROXY_CONFIG = vim.json.encode(conf),
+    SSHDEV_UI_PROXY_CONFIG = vim.json.encode(conf),
   })
   local argv = {
     vim.v.progpath,
@@ -215,13 +215,13 @@ local function start_on_ports(cfg, parsed, ports, rport, env, reverse)
     on_stderr = function(_, data)
       for _, l in ipairs(type(data) == 'table' and data or {}) do
         if l ~= '' then
-          Util.log('[proxy] %s', l)
+          Util.log('[ui proxy] %s', l)
         end
       end
     end,
   })
   if type(job) ~= 'number' or job <= 0 then
-    return nil, 'failed to start the reconnect proxy (nvim --headless)'
+    return nil, 'failed to start the ui proxy (nvim --headless)'
   end
 
   local handle = {
@@ -232,7 +232,7 @@ local function start_on_ports(cfg, parsed, ports, rport, env, reverse)
     token = token,
   }
 
-  ---Tear down a partially started proxy (graceful admin stop when possible).
+  ---Tear down a partially started UI proxy (graceful admin stop when possible).
   ---@param why string
   ---@return nil
   ---@return string
@@ -241,13 +241,13 @@ local function start_on_ports(cfg, parsed, ports, rport, env, reverse)
     return nil, why
   end
 
-  -- 1. the proxy process must bind its listener and write the ready marker
+  -- 1. the UI proxy process must bind its listener and write the ready marker
   local deadline = uv.now() + READY_TIMEOUT_MS
   local marked = false
   while uv.now() < deadline do
     if job_exited(job) then
       pcall(uv.fs_unlink, ready)
-      return nil, ('the reconnect proxy exited during startup:\n%s'):format(tail_file(log, 10))
+      return nil, ('the ui proxy exited during startup:\n%s'):format(tail_file(log, 10))
     end
     if uv.fs_stat(ready) then
       marked = true
@@ -256,14 +256,14 @@ local function start_on_ports(cfg, parsed, ports, rport, env, reverse)
     Proc.sleep(50)
   end
   if not marked then
-    return abort(('the reconnect proxy did not become ready:\n%s'):format(tail_file(log, 10)))
+    return abort(('the ui proxy did not become ready:\n%s'):format(tail_file(log, 10)))
   end
   pcall(uv.fs_unlink, ready)
 
   -- 2. the listen port must accept, and the control forward of the ssh
   --    tunnel must be installed (the caller validates the remote RPC).
   if not Proc.await_tcp_accept('127.0.0.1', ports.listen, 1000) then
-    return abort(('the reconnect proxy is not listening on 127.0.0.1:%d:\n%s'):format(
+    return abort(('the ui proxy is not listening on 127.0.0.1:%d:\n%s'):format(
       ports.listen,
       tail_file(log, 10)
     ))
@@ -271,7 +271,7 @@ local function start_on_ports(cfg, parsed, ports, rport, env, reverse)
   local ctl_deadline = uv.now() + cfg.timeouts.attach * 1000
   while uv.now() < ctl_deadline do
     if job_exited(job) then
-      return abort(('the reconnect proxy exited while opening the tunnel:\n%s'):format(
+      return abort(('the ui proxy exited while opening the tunnel:\n%s'):format(
         tail_file(log, 10)
       ))
     end
@@ -280,13 +280,13 @@ local function start_on_ports(cfg, parsed, ports, rport, env, reverse)
     end
     Proc.sleep(150)
   end
-  return abort(('the reconnect proxy tunnel did not come up within %ds:\n%s'):format(
+  return abort(('the ui proxy tunnel did not come up within %ds:\n%s'):format(
     cfg.timeouts.attach,
     tail_file(log, 10)
   ))
 end
 
----Start a reconnect proxy for the session. Must run inside a flow.
+---Start a UI proxy for the session. Must run inside a flow.
 ---@param cfg table
 ---@param parsed table
 ---@param rport integer remote nvim listen port
@@ -296,7 +296,7 @@ end
 function M.start(cfg, parsed, rport, opts)
   opts = opts or {}
   local reverse = opts.reverse
-  local env, eerr = proxy_env(cfg, parsed)
+  local env, eerr = ui_proxy_job_env(cfg, parsed)
   if eerr then
     return nil, eerr
   end
@@ -310,7 +310,7 @@ function M.start(cfg, parsed, rport, opts)
     local handle, err = start_on_ports(cfg, parsed, ports, rport, env, reverse)
     if handle then
       Util.log(
-        'reconnect proxy ready: UI 127.0.0.1:%d, tunnel %d, control %d, admin %d',
+        'ui proxy ready: UI 127.0.0.1:%d, tunnel %d, control %d, admin %d',
         ports.listen,
         ports.tunnel,
         ports.control,
@@ -319,20 +319,20 @@ function M.start(cfg, parsed, rport, opts)
       return handle, nil
     end
     errors[#errors + 1] = err
-    Util.log('proxy start attempt failed: %s', tostring(err))
+    Util.log('ui proxy start attempt failed: %s', tostring(err))
     base = ports.listen + 4
   end
-  return nil, ('could not start the reconnect proxy:\n%s'):format(table.concat(errors, '\n'))
+  return nil, ('could not start the ui proxy:\n%s'):format(table.concat(errors, '\n'))
 end
 
----Is the proxy process still alive?
+---Is the UI proxy process still alive?
 ---@param handle table|nil
 ---@return boolean
 function M.alive(handle)
   return handle ~= nil and type(handle.job) == 'number' and not job_exited(handle.job)
 end
 
----Stop the proxy (gracefully through its admin port when possible).
+---Stop the UI proxy (gracefully through its admin port when possible).
 ---Safe from a main-loop context; never throws.
 ---@param handle table|nil
 function M.stop(handle)
@@ -355,7 +355,7 @@ function M.stop(handle)
   if type(handle.ready) == 'string' then
     pcall(uv.fs_unlink, handle.ready)
   end
-  Util.log('reconnect proxy stopped')
+  Util.log('ui proxy stopped')
 end
 
 ---Human-readable status line for :SshDevStatus.
@@ -367,7 +367,7 @@ function M.status_line(handle)
   end
   local ports = handle.ports or {}
   local up = M.alive(handle)
-  return ('reconnect proxy: %s (UI 127.0.0.1:%s, tunnel %s, control %s)'):format(
+  return ('ui proxy: %s (UI 127.0.0.1:%s, tunnel %s, control %s)'):format(
     up and 'running' or 'stopped',
     tostring(ports.listen or '?'),
     tostring(ports.tunnel or '?'),
@@ -375,23 +375,23 @@ function M.status_line(handle)
   )
 end
 
----Path of the proxy log (for error reporting / :SshDevLog).
+---Path of the UI proxy log (for error reporting / :SshDevLog).
 ---@param handle table|nil
 ---@return string?
 function M.log_path(handle)
   return handle and handle.log or nil
 end
 
----Tail of the proxy log, for user-facing error messages.
+---Tail of the UI proxy log, for user-facing error messages.
 ---@param handle table|nil
 ---@param lines integer|nil
 ---@return string
 function M.log_tail(handle, lines)
   if not handle or type(handle.log) ~= 'string' then
-    return '(no proxy log)'
+    return '(no ui proxy log)'
   end
   local tail = tail_file(handle.log, lines or 12)
-  return tail ~= '' and tail or '(empty proxy log)'
+  return tail ~= '' and tail or '(empty ui proxy log)'
 end
 
 return M

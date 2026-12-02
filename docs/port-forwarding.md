@@ -91,7 +91,7 @@ cached, `env` injects the askpass triple (`SSH_ASKPASS` /
 detached process authenticates (verified on Windows OpenSSH 9.5).
 
 With `reconnect = true` the session's UI tunnel is owned by the local
-reconnect relay instead (`lua/sshdev/proxy.lua`, `scripts/ui_proxy.lua`),
+UI proxy instead (`lua/sshdev/ui_proxy.lua`, `scripts/ui_proxy.lua`),
 which spawns the same `ssh -N -L` argv plus the control forward and rebuilds
 it on a network drop. The forwards described in this document are a
 *separate* tunnel and are re-applied by the control keeper after a reconnect
