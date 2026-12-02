@@ -6,7 +6,7 @@ in `../../sshdev-setting-up-sandbox/references/troubleshooting.md`.
 ## First attach shows the Neovim intro screen
 
 The remote server was started without a file open. Prewarm must connect, run
-`:e src/app.py`, and then `:detach`. `record-demo.sh` does this by default. If
+`:e src/app.py`, and then `:detach`. The record scripts do this by default. If
 the tape uses another file, pass `--prewarm-file <path>`.
 
 ## `Wait+Screen` times out
@@ -28,6 +28,22 @@ prompt that blocks the actual status result behind it. If status output is
 required, press `Enter` once to dismiss the notice, then wait for
 `local nvim:`. Prefer omitting status from short demo GIFs.
 
+## net_proxy demo cannot resolve the destination
+
+`record-net-proxy.sh` prepares the demo HOME with an SSH `Host <dest>` alias
+plus `~/bin/ssh` and `~/bin/scp` wrappers. OpenSSH resolves `~` from the
+account's passwd entry, not from the demo `$HOME`, so running the tape without
+those wrappers fails with `Could not resolve hostname`. Run the record script,
+or create the same alias and wrappers by hand.
+
+## The remote `$HTTP_PROXY` is not the configured 7890
+
+This is expected for a loopback `net_proxy`: sshdev carries the client-side
+proxy to the remote over `ssh -R`, so the remote sees
+`http://127.0.0.1:<tunnel-port>`. `record-net-proxy.sh` puts that explanation
+in the final floating note. If the note is missing, the tape does not call
+`SshdevDemoProxyNote()`.
+
 ## VHS reports `Expected file path after output`
 
 VHS 0.12 does not accept an absolute path in the `Output` line. Use a bare
@@ -38,7 +54,8 @@ cd /path/to/output-dir
 vhs /path/to/demo.tape
 ```
 
-`scripts/record-demo.sh` handles this automatically.
+`scripts/record-demo.sh` and `scripts/record-net-proxy.sh` handle this
+automatically.
 
 ## The GIF starts with a half-typed command
 
@@ -62,4 +79,5 @@ Also remove stale local swap files if an earlier VHS run was killed.
 See `../../sshdev-setting-up-sandbox/references/troubleshooting.md` for Docker
 or SSH startup failures, key/image rebuilds, port conflicts, stale remote
 server state, and cleanup commands. `record-demo.sh` resets the recording
-workspace before every run.
+workspace before every run; `record-net-proxy.sh` resets it too and also
+rewrites the demo HOME for the net_proxy scenario.

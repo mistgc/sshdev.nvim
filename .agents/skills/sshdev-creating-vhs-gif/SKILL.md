@@ -76,6 +76,9 @@ explicitly; do not assume the current directory is that checkout.
    open, runs VHS, and writes verification frames under the demo root's
    `verify/` directory.
 
+   For the `net_proxy` scenario, use `scripts/record-net-proxy.sh` instead; it
+   prepares the demo HOME as well (see “Net proxy demo” below).
+
 4. Inspect `verify/first.png`, `verify/last.png`, and `verify/montage.png`.
    The first frame must be a clean shell prompt (not a half-typed command).
    The last frame must show `REMOTE <workspace>` and the edited marker
@@ -95,14 +98,18 @@ explicitly; do not assume the current directory is that checkout.
 - Prewarm with `:e <prewarm-file>` followed by `:detach`. This leaves the
   server running with the file open and does not create `session.vim`. Without
   it, the first attach shows the Neovim intro screen.
-- VHS `Output` must be a bare filename. `record-demo.sh` changes to the GIF
-  directory before running VHS, so `Output demo.gif` lands in the requested
-  directory. Do not put an absolute path in `Output`.
+- VHS `Output` must be a bare filename. `record-demo.sh` and
+  `record-net-proxy.sh` change to the GIF directory before running VHS, so
+  `Output demo.gif` lands in the requested directory. Do not put an absolute
+  path in `Output`.
 - `TypingSpeed` is scaled by `PlaybackSpeed`: `150ms` at `2.0x` plays back as
   roughly `75ms` per character.
 - Keep `swapfile=false` in the demo config to avoid W325 swap-file warnings.
 - Use `:q` to end the remote session (it saves `session.vim`) and reconnect to
   prove the restore. Use `:detach` only for the prewarm step.
+- In the `net_proxy` demo, the remote `$HTTP_PROXY` is intentionally a tunnel
+  port, not the client-side proxy port (`7890` by default). Keep the final
+  note that explains the `ssh -R` forward.
 
 ## Custom scenarios
 
@@ -119,6 +126,37 @@ reset/prewarm that feature's state, run VHS, and validate the result. Keep
 connect/edit/restore demo. Record scripts share and reset the sandbox
 container; run them sequentially, or give parallel runs their own
 `--container`, `--port`, and `--demo-root`.
+
+### Net proxy demo
+
+`scripts/record-net-proxy.sh` implements the `net_proxy` scenario:
+
+```bash
+bash scripts/record-net-proxy.sh \
+  --tape /path/to/net-proxy.tape --output /path/to/net-proxy.gif
+```
+
+Create the tape from the standard template, then replace the edit/restore
+sequence with: `nvim`, the buffer `setup()` call, `:%lua`,
+`:SshDevConnect <dest> <workspace>`, `:term echo $HTTP_PROXY`, and
+`SshdevDemoProxyNote()`.
+
+Before prewarming, the script rewrites the demo HOME's `init.lua`,
+`~/.ssh/config`, and `ssh`/`scp` wrappers. This lets the tape call
+`require('sshdev').setup({ net_proxy = ... })` from a buffer with `:%lua` and
+still run `:SshDevConnect <dest>` without `host`/`remotes` in that setup call.
+The wrappers are needed because OpenSSH resolves `~` from the account's passwd
+entry, not the demo `$HOME`.
+
+`--proxy URL` supplies the client-side proxy shown in the final note. When it
+is omitted, the script reads `net_proxy = '...'` from the tape (falling back to
+`http://127.0.0.1:7890`). A tape that does not call
+`SshdevDemoProxyNote()` still records, but the final frame will not explain why
+the remote address is not the client proxy port.
+
+This script replaces the sandbox's standard `init.lua`. Re-run
+`setup-sandbox.sh` before recording the standard `record-demo.sh` scenario if
+you need the generated config back.
 
 ## References
 
