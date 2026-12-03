@@ -17,3 +17,9 @@ tests/.tmp*
 
 # git worktree dir
 .worktrees/
+
+# agent working documents (keep the scaffold tracked)
+/.agents/local/**
+!/.agents/local/.gitkeep
+!/.agents/local/*/
+!/.agents/local/*/.gitkeep
