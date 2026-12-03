@@ -109,6 +109,23 @@ configured tool directories are prepended on top of it — the final value is
 ssh/scp child; `Ssh` merges it with `Auth.env()` and **auth keys win**, so the
 askpass mechanism cannot be overridden.
 
+### `env.txt` vs. a selected development environment
+
+`env.txt` is the user's general base environment. A Python venv / Node runtime
+selected with `:SshDevDevenv` ([devenv.md](devenv.md)) is a separate,
+workspace-scoped layer:
+
+```text
+NetProxy prefix -> env.txt -> remote_path_prepend -> DevEnv snapshot
+```
+
+DevEnv is applied last, so the selected runtime's `bin` directory has the
+highest PATH priority, and the runtime push removes only its own previously
+owned variables/PATH entries. DevEnv values are **not** added to the local
+ssh/scp child environment; unlike `env.txt`, they never leave the remote
+script/prologue path. `env.txt` remains the base: a `PATH=` line there is kept
+under `remote_path_prepend` and the selected runtime.
+
 ### Net proxy variables (a second, plugin-owned prefix)
 
 A tunnelled net proxy ([remote-connection.md](remote-connection.md) §8.7)
@@ -138,6 +155,11 @@ prepare()        probe + layout (no env: the profile path is not known yet)
 Env.load()       read env.txt (read-only ssh), parse, set active
   │              missing file -> empty map; parse errors -> warn, inject none
   │              also refreshes the local mirror
+  ▼
+DevEnv.load()    read devenv.json (read-only, CLEAN runner)
+DevEnv.resolve() probe .venv / Node declaration with the clean prologue
+  │              set one active snapshot (explicit failure aborts connect;
+  │              automatic misses only warn/log)
   ▼
 Bootstrap.ensure/commit/start
   │              Ssh.run_script prefixes every script with the exports
@@ -287,6 +309,7 @@ config upload or plugin reinstall.
 | `lua/sshdev/bootstrap.lua` | renders `ENV_KEYS` into the start script |
 | `lua/sshdev/net_proxy.lua` | net proxy URL parsing, the reverse-forward port choice, the net proxy env prefix and its runtime push |
 | `lua/sshdev/session.lua` | `load_env`, `:SshDevEnv` flow, remote-triggered apply, attach-time push |
+| `lua/sshdev/devenv/` | per-workspace Python/Node intent, resolution, snapshot and runtime push (see [devenv.md](devenv.md)) |
 | `lua/sshdev/layout.lua` | `<workspace-profile>/env.txt` path |
 | `lua/sshdev/config.lua` | `env_on_connect` |
 | `lua/sshdev/util.lua` | `extract_marked`, `merge_env`, quoting |

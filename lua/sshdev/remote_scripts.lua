@@ -603,6 +603,10 @@ export SSHDEV_RESTORE="$RESTORE"
 # key manifest of the injected environment: lets a later runtime push unset
 # variables removed from env.txt (values are exported by the client's prefix)
 export SSHDEV_ENV_KEYS='{{ENV_KEYS}}'
+# non-secret DevEnv ownership manifest (key names + PATH entries only): lets a
+# runtime push remove what THIS start exported, without guessing at user PATH
+# entries or environment variables that were already present
+export SSHDEV_DEVENV_MANIFEST='{{DEVENV_MANIFEST}}'
 
 nohup "$BIN" --headless --listen 127.0.0.1:"$RPORT" \
   -c "luafile $HELPER" </dev/null >"$LOG" 2>&1 &
@@ -949,6 +953,184 @@ chmod "$MODE" "$P"
 printf 'SSHDEV:CHMOD=ok\n'
 ]]
 
+---Read the workspace profile's devenv.json (READ-ONLY).
+---
+---Reports `SSHDEV:FILE=yes|no`; on "yes" the exact content is sent between
+---`SSHDEV:BEGIN-<TOKEN>` / `SSHDEV:END-<TOKEN>` markers, like env.txt.
+---Expects $WS_PROFILE and $TOKEN from the caller.
+M.devenv_fetch = [[
+set -eu
+WS_PROFILE='{{WS_PROFILE}}'
+TOKEN='{{TOKEN}}'
+DEVENV_FILE="$WS_PROFILE/devenv.json"
+if [ -f "$DEVENV_FILE" ]; then
+  printf 'SSHDEV:FILE=yes\n'
+  printf 'SSHDEV:BEGIN-%s\n' "$TOKEN"
+  cat "$DEVENV_FILE"
+  if [ -n "$(tail -c 1 "$DEVENV_FILE" 2>/dev/null || true)" ]; then
+    printf '\n'
+  fi
+  printf 'SSHDEV:END-%s\n' "$TOKEN"
+else
+  printf 'SSHDEV:FILE=no\n'
+fi
+]]
+
+---Ensure the workspace profile directory exists before devenv.json is
+---uploaded. Guards the path like env_prepare. Expects $ROOT and $WS_PROFILE.
+M.devenv_prepare = [[
+set -eu
+ROOT='{{ROOT}}'
+WS_PROFILE='{{WS_PROFILE}}'
+
+case "$WS_PROFILE" in
+  "$ROOT"/workspace-profiles/*) ;;
+  *) printf 'SSHDEV:ERROR=bad-workspace-path\n'; exit 1 ;;
+esac
+
+umask 077
+mkdir -p "$WS_PROFILE"
+chmod 700 "$WS_PROFILE" 2>/dev/null || true
+printf 'SSHDEV:DEVENV_DIR=ok\n'
+]]
+
+---Atomically install an uploaded devenv.json.
+---
+---The client scp's to `devenv.json.tmp-<token>` in the same directory and
+---this script chmods 0600 then renames it into place, so a failed upload never
+---truncates the previous intent file.
+---Expects $ROOT, $WS_PROFILE, $TMP and $FILE from the caller.
+M.devenv_store = [[
+set -eu
+ROOT='{{ROOT}}'
+WS_PROFILE='{{WS_PROFILE}}'
+TMP='{{DEVENV_TMP}}'
+FILE='{{DEVENV_FILE}}'
+
+case "$WS_PROFILE" in
+  "$ROOT"/workspace-profiles/*) ;;
+  *) printf 'SSHDEV:ERROR=bad-workspace-path\n'; exit 1 ;;
+esac
+case "$TMP" in
+  "$WS_PROFILE"/devenv.json.tmp-*) ;;
+  *) printf 'SSHDEV:ERROR=bad-temp-path\n'; exit 1 ;;
+esac
+if [ "$FILE" != "$WS_PROFILE/devenv.json" ]; then
+  printf 'SSHDEV:ERROR=bad-devenv-path\n'
+  exit 1
+fi
+if [ ! -f "$TMP" ]; then
+  printf 'SSHDEV:ERROR=no-temp-file\n'
+  exit 1
+fi
+
+chmod 600 "$TMP"
+mv -f "$TMP" "$FILE"
+printf 'SSHDEV:DEVENV=ok\n'
+]]
+
+---Probe a Python venv. Auto mode checks `<workspace>/.venv`; explicit mode
+---checks the path the caller resolved (workspace-relative, ~ or absolute).
+---A missing auto venv is `PYTHON=absent` (non-fatal); explicit failures report
+---an ERROR so the caller can refuse the change/connection.
+M.python_probe = [[
+set -eu
+MODE='{{PY_MODE}}'
+WS='{{PY_WS}}'
+VENV='{{PY_VENV}}'
+
+if [ "$MODE" = 'auto' ]; then
+  VENV="$WS/.venv"
+fi
+if [ ! -e "$VENV" ]; then
+  if [ "$MODE" = 'auto' ]; then
+    printf 'SSHDEV:PYTHON=absent\n'
+  else
+    printf 'SSHDEV:ERROR=no-venv\n'
+  fi
+  exit 0
+fi
+if [ ! -d "$VENV" ]; then
+  printf 'SSHDEV:ERROR=not-dir\n'
+  exit 0
+fi
+if [ ! -f "$VENV/pyvenv.cfg" ]; then
+  printf 'SSHDEV:ERROR=no-cfg\n'
+  exit 0
+fi
+if [ ! -x "$VENV/bin/python" ]; then
+  printf 'SSHDEV:ERROR=no-python\n'
+  exit 0
+fi
+printf 'SSHDEV:PYTHON=ok\n'
+printf 'SSHDEV:VENV=%s\n' "$VENV"
+VERSION=$("$VENV/bin/python" --version 2>&1 | head -n 1 || true)
+if [ -n "$VERSION" ]; then
+  printf 'SSHDEV:VERSION=%s\n' "$VERSION"
+fi
+]]
+
+---Read the first Node declaration (`.nvmrc`, then `.node-version`).
+---The content is transferred verbatim for LUA-side parsing; it is never
+---executed remotely. Expects $WS and $TOKEN.
+M.node_declaration = [[
+set -eu
+WS='{{NODE_WS}}'
+TOKEN='{{TOKEN}}'
+
+for FILE in "$WS/.nvmrc" "$WS/.node-version"; do
+  if [ -f "$FILE" ]; then
+    printf 'SSHDEV:DECL=%s\n' "$(basename "$FILE")"
+    printf 'SSHDEV:BEGIN-%s\n' "$TOKEN"
+    cat "$FILE"
+    if [ -n "$(tail -c 1 "$FILE" 2>/dev/null || true)" ]; then
+      printf '\n'
+    fi
+    printf 'SSHDEV:END-%s\n' "$TOKEN"
+    exit 0
+  fi
+done
+printf 'SSHDEV:DECL=none\n'
+]]
+
+---Resolve an exact Node version in an ALREADY INSTALLED nvm installation.
+---Discovers NVM_DIR when it is valid, then $HOME/.nvm. Never sources nvm,
+---downloads a version, or runs arbitrary project code.
+---Expects $VERSION and $HOME_DIR from the caller.
+M.node_resolve = [[
+set -eu
+VERSION='{{NODE_VERSION}}'
+HOME_DIR='{{HOME_DIR}}'
+
+NODE_ROOT=''
+if [ -n "${NVM_DIR:-}" ] && [ -d "$NVM_DIR/versions/node" ]; then
+  NODE_ROOT="$NVM_DIR/versions/node"
+fi
+if [ -z "$NODE_ROOT" ] && [ -n "$HOME_DIR" ] && [ -d "$HOME_DIR/.nvm/versions/node" ]; then
+  NODE_ROOT="$HOME_DIR/.nvm/versions/node"
+fi
+if [ -z "$NODE_ROOT" ]; then
+  printf 'SSHDEV:ERROR=no-manager\n'
+  exit 0
+fi
+
+BIN_DIR="$NODE_ROOT/v$VERSION/bin"
+if [ ! -x "$BIN_DIR/node" ]; then
+  printf 'SSHDEV:ERROR=not-installed\n'
+  printf 'SSHDEV:VERSION=%s\n' "$VERSION"
+  exit 0
+fi
+printf 'SSHDEV:NODE=ok\n'
+printf 'SSHDEV:MANAGER=nvm\n'
+printf 'SSHDEV:VERSION=%s\n' "$VERSION"
+printf 'SSHDEV:BIN_DIR=%s\n' "$BIN_DIR"
+printf 'SSHDEV:NODE_BIN=%s\n' "$BIN_DIR/node"
+NODE_VERSION=$("$BIN_DIR/node" --version 2>/dev/null | head -n 1 || true)
+if [ -n "$NODE_VERSION" ]; then
+  printf 'SSHDEV:NODE_VERSION=%s\n' "$NODE_VERSION"
+fi
+]]
+
 ---All templates by name, for rendering + tests.
 M._templates = {
   probe = M.probe,
@@ -967,6 +1149,12 @@ M._templates = {
   env_fetch = M.env_fetch,
   env_prepare = M.env_prepare,
   env_chmod = M.env_chmod,
+  devenv_fetch = M.devenv_fetch,
+  devenv_prepare = M.devenv_prepare,
+  devenv_store = M.devenv_store,
+  python_probe = M.python_probe,
+  node_declaration = M.node_declaration,
+  node_resolve = M.node_resolve,
 }
 
 ---Shared fragments injected into several templates.

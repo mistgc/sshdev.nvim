@@ -11,5 +11,6 @@ package.path = table.concat({
 }, ';')
 
 local T = require('tests.sshdev_spec') -- runs the assertions, returns harness
+require('tests.devenv_spec') -- DevEnv suite, shares the same harness
 
 os.exit(T.done())

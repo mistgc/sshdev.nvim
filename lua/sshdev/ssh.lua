@@ -78,7 +78,8 @@ local function proc_env(cfg, parsed)
 end
 
 ---Text prepended to EVERY remote script (ahead of its own `set -eu`):
----the workspace's env.txt exports, then the remote PATH augmentation.
+---the workspace's env.txt exports, the remote PATH augmentation, then the
+---workspace's selected DevEnv snapshot.
 ---
 ---Order matters: an env.txt `PATH=...` is the BASE and the configured tool
 ---directories (cfg.remote_path_prepend) are prepended to it. Every remote
@@ -92,9 +93,28 @@ end
 function M.script_prologue(cfg, parsed)
   local Env = require('sshdev.env') -- lazy: env.lua requires this module
   local NetProxy = require('sshdev.net_proxy') -- lazy, same reason
+  local DevEnv = require('sshdev.devenv') -- lazy: devenv requires this module
   -- order: the tunnelled net proxy first, then the workspace's env.txt
   -- (an explicit http_proxy=... there overrides the injected one), then the
-  -- tool PATH augmentation on top of whatever PATH came out of that
+  -- tool PATH augmentation, and finally the selected runtime so it has the
+  -- highest PATH priority
+  return NetProxy.script_prefix(parsed)
+    .. Env.script_prefix(parsed)
+    .. Scripts.path_augment(cfg.remote_path_prepend)
+    .. DevEnv.script_prefix(parsed)
+end
+
+---Prologue WITHOUT DevEnv injection, for DevEnv's own probes.
+---
+---Keeps authentication, timeouts, net proxy and env.txt semantics, but an old
+---venv/Node bin cannot make a manager look installed or a declaration look
+---resolved.
+---@param cfg table
+---@param parsed table
+---@return string
+function M.clean_script_prologue(cfg, parsed)
+  local Env = require('sshdev.env')
+  local NetProxy = require('sshdev.net_proxy')
   return NetProxy.script_prefix(parsed)
     .. Env.script_prefix(parsed)
     .. Scripts.path_augment(cfg.remote_path_prepend)
@@ -176,6 +196,37 @@ end
 function M.run_script(cfg, parsed, script, opts)
   opts = opts or {}
   local prefix = M.script_prologue(cfg, parsed)
+  if prefix ~= '' then
+    script = prefix .. script
+  end
+  local args = base_args(cfg, parsed, cfg.ssh_bin, 'ssh')
+  vim.list_extend(args, { '--', parsed.dest, 'sh', '-s' })
+  local res = Proc.await({
+    cmd = args,
+    input = script,
+    env = proc_env(cfg, parsed),
+    timeout = opts.timeout and opts.timeout * 1000 or nil,
+    label = opts.label,
+    detach = opts.detach,
+  })
+  if Auth.is_auth_failure(res) then
+    Auth.forget(parsed)
+  end
+  return res
+end
+
+---Run a remote script with the CLEAN prologue (no DevEnv injection).
+---
+---Used by DevEnv resolution, whose probes must see only the user's base
+---environment (env.txt + configured tool dirs), never a previous selection.
+---@param cfg table
+---@param parsed table
+---@param script string
+---@param opts table|nil { timeout (s), label, detach }
+---@return table
+function M.run_script_clean(cfg, parsed, script, opts)
+  opts = opts or {}
+  local prefix = M.clean_script_prologue(cfg, parsed)
   if prefix ~= '' then
     script = prefix .. script
   end

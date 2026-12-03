@@ -47,6 +47,7 @@ local commands = {
   'SshDevStatus',
   'SshDevForward',
   'SshDevEnv',
+  'SshDevDevenv',
   'SshDevHistory',
   'SshDevProfiles',
   'SshDevLog',

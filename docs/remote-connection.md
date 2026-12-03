@@ -301,10 +301,19 @@ ssh <base args> -- user@host sh -s     ← the script is fed on stdin
   1. the workspace's `env.txt` exports (`export KEY='value'`, see
      [environment.md](environment.md)), then
   2. the `remote_path_prepend` PATH augmentation
-     (`Scripts.path_augment`, see §7.1 and [§10](#10-connection-related-configuration-reference)).
+     (`Scripts.path_augment`, see §7.1 and [§10](#10-connection-related-configuration-reference)),
+     then
+  3. the selected |DevEnv| runtime (`devenv.json`, see
+     [devenv.md](devenv.md)): exports, `unset`s and its PATH entries
+     (Node before Python, highest priority).
 
   The order is deliberate: an `env.txt` `PATH=` is the base and the
-  configured tool directories are prepended on top of it;
+  configured tool directories are prepended on top of it, with the
+  selected runtime above both;
+- DevEnv's own probes use `Ssh.run_script_clean()`: the same prologue
+  without DevEnv injection, so an old venv/Node bin cannot fabricate a
+  positive result. Authentication, timeouts, the net proxy and `env.txt`
+  remain in effect;
 - scripts report machine-readable `SSHDEV:KEY=VALUE` lines, parsed by
   `Util.parse_keyvals()`; listings use TAB-separated rows; the probe also
   reports the ssh shell's PATH after the `remote_path_prepend`
@@ -424,9 +433,10 @@ and the helper status.
 executes on the remote:
 
 ```sh
-# prepended by Ssh.script_prologue() (env.txt exports, then PATH augmentation):
+# prepended by Ssh.script_prologue() (env.txt, PATH augmentation, then DevEnv):
 # export KEY='value'                                  (env.txt)
 # for _sshdev_dir in "$HOME"/'.cargo/bin' ...; do ... (remote_path_prepend)
+# export VIRTUAL_ENV=...; export PATH=...             (devenv.json, highest)
 cd <workspace>
 export XDG_CONFIG_HOME=<nvim-profile>
 export XDG_DATA_HOME=<nvim-profile>/xdg/share
@@ -438,6 +448,7 @@ export SSHDEV_NVIM_PROFILE=<nvim-profile>
 export SSHDEV_WORKSPACE_PROFILE=<workspace-profile>
 export SSHDEV_SESSION=<session.vim path or empty>
 export SSHDEV_RESTORE=1|0
+export SSHDEV_DEVENV_MANIFEST='{"env":[...],"path":[...]}'
 
 nohup <nvim-profile>/nvim-bin/bin/nvim \
   --headless --listen 127.0.0.1:<rport> \
@@ -607,12 +618,16 @@ through the tunnel (`vim.fn.sockconnect('tcp', …, { rpc = true })`):
    the remote (the client is headless; the remote UI is the visible
    surface).
 
-The client side uses the same channel for two runtime pushes before the UI
+The client side uses the same channel for the runtime pushes before the UI
 attaches: the workspace environment (`Env.push`, see
-[environment.md](environment.md)) and the remote PATH
+[environment.md](environment.md)), the remote PATH
 (`Ssh.push_remote_path` — a static Lua chunk that prepends the configured
 `remote_path_prepend` directories to the running server's `vim.env.PATH`;
 only directories that exist are added, deduplicated, order preserved).
+and finally the complete DevEnv snapshot (`DevEnv.push`, see
+[devenv.md](devenv.md)), which removes only the PATH entries/variables it
+owned previously and applies the new runtime. All three pushes are replayed
+by the control-channel keeper after a reconnect.
 The PATH push is what heals a server started **before** the option existed
 (or before a tool directory appeared): `:TSInstall`, `:terminal` and jobs
 started afterwards see the fixed PATH without a server restart, while
@@ -623,8 +638,8 @@ remote pushes the forward.txt save back to the client, which replaces the
 forwards bound on its own machine and reports the outcome into the remote
 UI (see [port-forwarding.md](port-forwarding.md) §7). Client-owned
 commands do the same: `:SshDevStop`, `:SshDevStatus`, `:SshDevSync`,
-`:SshDevInstall` and `:SshDevProfiles` are forwarded to the client, which
-owns the tunnel, the profiles and the remote server process; its
+`:SshDevInstall`, `:SshDevProfiles` and `:SshDevDevenv` are forwarded to the
+client, which owns the tunnel, the profiles and the remote server process; its
 notifications are mirrored into the attached UI through the same channel
 (§ 8.4.1). The channel is best-effort: when unavailable the feature
 degrades to `:detach` guidance.

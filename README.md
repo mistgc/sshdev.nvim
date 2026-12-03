@@ -53,7 +53,7 @@ With `lazy.nvim`:
   'mistgc/sshdev.nvim',
   cmd = {
     'SshDevConnect', 'SshDevAttach', 'SshDevInstall', 'SshDevSync',
-    'SshDevStop', 'SshDevStatus', 'SshDevForward', 'SshDevEnv',
+    'SshDevStop', 'SshDevStatus', 'SshDevForward', 'SshDevEnv', 'SshDevDevenv',
     'SshDevHistory', 'SshDevProfiles', 'SshDevLog',
   },
   config = function()
@@ -91,10 +91,13 @@ dependency; `setup()` loads the extension automatically when it is present.
 ```vim
 :SshDevForward   " edit forward.txt; a line like 3000 = 127.0.0.1:3000
 :SshDevEnv       " edit env.txt; a line like DATABASE_URL=postgres://127.0.0.1:5432/app
+:SshDevDevenv    " select this workspace's Python venv / Node runtime
 ```
 
 `:SshDevForward` and `:SshDevEnv` also accept `[dest] [workspace]` and work
-without an active session. Details: `:h sshdev-forwards`, `:h sshdev-env`.
+without an active session. `:SshDevDevenv` uses the active workspace; offline
+targeting goes through `require('sshdev').devenv({ dest = ..., workspace = ... })`.
+Details: `:h sshdev-forwards`, `:h sshdev-env`, `:h sshdev-devenv`.
 
 ## Commands
 
@@ -110,14 +113,16 @@ without an active session. Details: `:h sshdev-forwards`, `:h sshdev-env`.
 | `:SshDevProfiles` | `[dest]` | List reusable nvim profiles on the remote. |
 | `:SshDevForward` | `[dest] [workspace]` | Edit `forward.txt`; save to apply the port forwards. |
 | `:SshDevEnv` | `[dest] [workspace]` | Edit `env.txt`; save to inject the environment variables. |
+| `:SshDevDevenv` | `[python\|node] [auto\|off\|status\|<value>]` | Select the workspace's Python venv / Node runtime (persisted in `devenv.json`). |
 | `:SshDevLog` | | Open the sshdev log. |
 | `:checkhealth sshdev` | | Verify the local and remote environment. |
 | `:Telescope sshdev connections` | | Open the connection picker with Telescope. |
 
 Inside an attached session, `:SshDevStop`, `:SshDevStatus`, `:SshDevSync`,
-`:SshDevInstall` and `:SshDevProfiles` are forwarded to the client over the RPC
-control channel. `:SshDevConnect`, `:SshDevAttach` and `:SshDevHistory` still
-belong to the local UI; `:detach` first. See `:h sshdev-attached-commands`.
+`:SshDevInstall`, `:SshDevProfiles` and `:SshDevDevenv` are forwarded to the
+client over the RPC control channel. `:SshDevConnect`, `:SshDevAttach` and
+`:SshDevHistory` still belong to the local UI; `:detach` first. See
+`:h sshdev-attached-commands`.
 
 ## Configuration
 
@@ -184,8 +189,9 @@ require('sshdev').setup({
 | --- | --- |
 | **workspace** | The remote project directory the server runs in, e.g. `~/src/app`. |
 | **nvim profile** | Reusable `--<local-hostname>--<nvim-version>--<hash8-config-content>--` bundle: uploaded config, plugin data and nvim binary link. Keyed by config content, so plugins are installed once per config. |
-| **workspace profile** | Per-`(client machine, workspace)` state: `session.vim`, `forward.txt`, `env.txt`, server pid/address/log and a link to the nvim profile. |
+| **workspace profile** | Per-`(client machine, workspace)` state: `session.vim`, `forward.txt`, `env.txt`, `devenv.json`, server pid/address/log and a link to the nvim profile. |
 | **forward.txt / env.txt** | Per-workspace declarations edited with `:SshDevForward` / `:SshDevEnv`. |
+| **devenv.json** | Per-workspace Python/Node intent selected with `:SshDevDevenv`; resolved fresh on every connect. |
 | **net proxy** | Outbound HTTP/SOCKS proxy used by the remote side (`net_proxy`); a loopback proxy on your machine is tunnelled to the server. |
 | **UI proxy** | Local msgpack-RPC relay that survives SSH drops (`reconnect`). Not a network proxy. |
 
@@ -215,7 +221,7 @@ All of this lives on the **remote** host, under `remote_root`
         ├── nvim-profile -> ../../nvim-profiles/<key>/
         ├── nvim-profile.txt  workspace.txt  client-host
         ├── session.lua                    server-side session helper
-        ├── session.vim  forward.txt  env.txt  last_used
+        ├── session.vim  forward.txt  env.txt  devenv.json  last_used
         └── server.pid  server.addr  server.log
 ```
 
@@ -240,6 +246,7 @@ All of this lives on the **remote** host, under `remote_root`
 | [`docs/ui-proxy.md`](docs/ui-proxy.md) | Why reconnect needs a local relay, plus its RPC routing, state machine and limits. |
 | [`docs/port-forwarding.md`](docs/port-forwarding.md) | `forward.txt` format, lifecycle, rollback and troubleshooting. |
 | [`docs/environment.md`](docs/environment.md) | `env.txt` format, runtime injection and security notes. |
+| [`docs/devenv.md`](docs/devenv.md) | Per-workspace Python/Node runtime selection, persistence, PATH composition and limits. |
 | `:checkhealth sshdev` | Verify local and remote prerequisites. |
 
 ## License

@@ -98,7 +98,8 @@ end
 ---@return string? err
 function M.probe(cfg, parsed)
   local function attempt()
-    return Ssh.run_script(cfg, parsed, Scripts.probe, {
+    -- Clean on purpose: an old DevEnv PATH must not hide or fabricate tools.
+    return Ssh.run_script_clean(cfg, parsed, Scripts.probe, {
       timeout = cfg.timeouts.ssh,
       label = 'ssh',
     })
@@ -436,6 +437,7 @@ end
 ---@return table? server { running, addr, pid, fresh }
 ---@return string? err
 function M.start_server(cfg, parsed, layout, rport, restore)
+  local DevEnv = require('sshdev.devenv')
   local session_file = layout.session_file
   local script = Util.render(Scripts.start, {
     WS_PROFILE = Util.shsafe(layout.workspace_profile, 'workspace profile dir'),
@@ -448,6 +450,7 @@ function M.start_server(cfg, parsed, layout, rport, restore)
     RESTORE = (cfg.session and restore ~= false) and '1' or '0',
     HELPER = Util.shsafe(layout.helper_file, 'session helper'),
     ENV_KEYS = Util.shsafe(Env.active_keys(parsed), 'environment keys'),
+    DEVENV_MANIFEST = Util.shsafe(DevEnv.manifest(parsed), 'devenv manifest'),
   })
   local res = Ssh.run_script(cfg, parsed, script, {
     timeout = cfg.timeouts.ssh,

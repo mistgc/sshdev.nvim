@@ -28,8 +28,10 @@ The remote state is split into two levels:
 			  <remote_root>/workspace-profiles/
 			    --<local-hostname>--<workspace-path>--/
 			It holds session.vim, the port-forward list forward.txt
-			(see |sshdev-forwards|), server pid/address/log and a
-			relative symlink `nvim-profile` to the nvim profile.
+			(see |sshdev-forwards|), the environment files env.txt
+			and devenv.json (|sshdev-env|, |sshdev-devenv|), server
+			pid/address/log and a relative symlink `nvim-profile` to
+			the nvim profile.
 			The key uses the LOCAL hostname so several client
 			machines sharing one remote account stay isolated.
 
@@ -168,6 +170,30 @@ COMMANDS						*sshdev-commands*
 	opens the same file in the attached UI; a save applies on the server
 	and refreshes the client over the control channel (see
 	|sshdev-env-attached|). See |sshdev-env|.
+
+*:SshDevDevenv*
+:SshDevDevenv [{language}] [{value}]
+	Select or report this workspace's development environment. No
+	[dest] [workspace] arguments: it uses the ACTIVE workspace (or the
+	configured default destination); target another workspace with
+	>lua
+	    require('sshdev').devenv({
+	      dest = 'me@host', workspace = '~/src/app',
+	      action = 'set', language = 'python', value = '.venv',
+	    })
+<
+	With no arguments: status. {language} is "python" or "node";
+	without a value it reports that language's status. The value:
+	  auto		clear that language's explicit intent
+	  off		explicitly disable that language
+	  <path>	Python venv: ".venv", "tools/py", "~/venvs/app" or
+			an absolute remote path
+	  <version>	Node: an exact already-installed "X.Y.Z"
+	`:SshDevDevenv auto` re-runs detection while keeping explicit
+	intent. Automatic detection is non-fatal; an unusable EXPLICIT
+	selection is an error and changes nothing. Selecting a runtime does
+	not restart LSPs/terminals; new children use it. See
+	|sshdev-devenv|.
 
 *:SshDevLog*
 :SshDevLog			Open the sshdev log buffer.
@@ -447,6 +473,81 @@ unavailable the file still applies to the server; the client mirror
 refreshes on the next :SshDevConnect.
 
 ==============================================================================
+DEVELOPMENT ENVIRONMENTS				*sshdev-devenv*
+
+:SshDevDevenv selects a Python virtualenv and a Node.js runtime for ONE
+remote workspace, without changing `setup()` or resynchronising the nvim
+profile. The intent is stored in the REMOTE workspace profile: >
+
+	<remote_root>/workspace-profiles/--<host>--<ws-path>--/devenv.json
+
+Schema version 1: >
+	{
+	  "version": 1,
+	  "python": { "mode": "path", "path": ".venv" },
+	  "node": { "mode": "version", "version": "20.18.1" }
+	}
+<
+A missing file and `{}` mean fully automatic. `auto` is the absence of a
+language entry; an explicit disable is `{ "mode": "off" }`. The file stores
+intent, not resolved paths: every connect revalidates it against the remote
+filesystem. Unknown keys and invalid entries warn and are preserved; an
+invalid language never silently falls back to automatic detection.
+
+Precedence per language:
+
+	persisted explicit path/version or off
+	  > automatic project detection
+	    > no DevEnv activation
+
+Python: automatic mode inspects only `<workspace>/.venv` and requires a
+directory with pyvenv.cfg and an executable bin/python. An explicit value may
+be workspace-relative, "~/..." or absolute on the remote host. The resolved
+delta sets VIRTUAL_ENV, unsets PYTHONHOME and prepends `<venv>/bin`.
+
+Node: automatic mode reads `<workspace>/.nvmrc`, then `.node-version`, and
+accepts exactly one non-comment exact X.Y.Z line (a leading "v" is trimmed).
+Aliases and ranges are out of scope. Resolution uses an ALREADY INSTALLED nvm
+at `$NVM_DIR` or `$HOME/.nvm` and requires
+`versions/node/v<version>/bin/node`; only that `bin` is prepended. nvm is
+never sourced, Node is never downloaded, and fnm/mise are follow-up adapters.
+
+PATH composition (highest last): >
+
+	NetProxy.script_prefix
+	Env.script_prefix		env.txt is the base
+	remote_path_prepend
+	DevEnv.script_prefix		selected runtime, highest priority
+<
+DevEnv orders Node before Python deterministically, removes an exact
+duplicate from the base and prepends each directory once. The same snapshot
+is exported into every remote script, into a freshly started server before
+your config loads, and pushed into a running server through the RPC control
+channel. The local ssh/scp process environment is not given these values.
+
+The runtime push removes ONLY the exact PATH entries and variables owned by
+the previous DevEnv snapshot for that workspace profile, so user PATH entries
+and unrelated variables keep their values and order. Repeating a selection
+does not grow PATH. A server started before this feature exports a non-secret
+`SSHDEV_DEVENV_MANIFEST` (names and PATH entries, never values) from the
+start script; without prior ownership information sshdev prepends the new
+environment but never guesses which pre-existing entries were user-owned --
+use :SshDevConnect! for a complete removal.
+
+An explicit change resolves first, then persists atomically (temp upload,
+mode 0600, rename), then replaces the active snapshot, then pushes. A failed
+resolution or upload leaves devenv.json and the active snapshot untouched; a
+failed push keeps the persisted intent and reports it as deferred until the
+next :SshDevAttach/:SshDevConnect. A late probe from an older generation
+cannot replace a newer workspace selection.
+
+DevEnv never installs a runtime/manager, creates a venv, sources .envrc or
+activation scripts, discovers parent/nested environments, sets
+python3_host_prog or LSP-specific paths, or restarts LSPs/terminals/the
+server. Existing LSPs/terminals need a user-initiated restart; config-time
+vim.env effects need a server restart. Full details: docs/devenv.md.
+
+==============================================================================
 CLIENT-OWNED COMMANDS IN THE ATTACHED SESSION		*sshdev-attached-commands*
 
 With the default "connect" attach, commands typed after
@@ -468,6 +569,7 @@ into the attached UI:
 	:SshDevSync	re-upload the config + reinstall plugins
 	:SshDevInstall	bootstrap the profiles (no server)
 	:SshDevProfiles	list the nvim profiles of this client host
+	:SshDevDevenv	select/report this workspace's Python/Node runtime
 
 The remote acknowledges immediately (":SshDevStop was forwarded to the
 client ..."), then the command's output follows over the channel. While
@@ -535,6 +637,9 @@ hash, so changing it never triggers a config upload or a plugin reinstall.
 
 A `PATH=` line in the workspace env.txt (|sshdev-env|) still applies: it
 is exported first and `remote_path_prepend` is prepended on top of it.
+A selected DevEnv runtime (|sshdev-devenv|) is applied last, so its
+`bin` directory has the highest priority and an exact duplicate is
+removed from the base PATH.
 
 The remote PATH after `remote_path_prepend` (an env.txt `PATH=` is applied
 on top of it) is logged on every connect (`:SshDevLog`, "remote PATH:
@@ -944,6 +1049,16 @@ the remote server log is `<workspace-profile>/server.log`.
 - A removed variable still exists after saving -- the running server was
   started before sshdev exported the key manifest; :SshDevConnect!
   restarts it with the current env.txt.
+- "python: auto -> not detected" / "node: auto -> not detected" -- no usable
+  `.venv` or Node declaration/nvm installation exists in the workspace.
+  sshdev does not create venvs or install runtimes; see |sshdev-devenv|.
+- A DevEnv selection was saved but is not active -- the running server could
+  not be reached. :SshDevAttach replays the persisted snapshot; an old
+  server that predates the feature may need :SshDevConnect! to remove old
+  PATH entries completely.
+- A new terminal still uses the old Python/Node -- only children started
+  after the runtime push see it. Restart existing LSPs/terminals; config-time
+  vim.env reads need a server restart (:SshDevConnect!).
 - A remote tool is "not found" (nvim-treesitter: `ENOENT ... (cmd):
   'tree-sitter'`, an LSP/formatter "not executable") -- the ssh shell does
   not read your shell rc files. :SshDevLog shows the effective

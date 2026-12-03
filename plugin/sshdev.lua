@@ -282,6 +282,50 @@ sshdev_cmd('SshDevForward', 'sshdev: edit the port forwards of a workspace (save
 ---into the remote server (see |sshdev-env|).
 sshdev_cmd('SshDevEnv', 'sshdev: edit the environment variables of a workspace (save to apply)', session_fn('env'))
 
+---Completion for `:SshDevDevenv [python|node] [auto|off|status]`.
+---Deliberately offers no local paths: the value is interpreted on the remote
+---workspace.
+local function complete_devenv(arglead, cmdline, cursorpos)
+  local before = cmdline:sub(1, cursorpos)
+  local words = vim.split(before, '%s+', { trimempty = true })
+  if not before:match('%s$') then
+    table.remove(words)
+  end
+  table.remove(words, 1) -- the command itself
+  local out
+  if #words == 0 then
+    out = { 'python', 'node', 'auto', 'status' }
+  elseif #words == 1 and (words[1] == 'python' or words[1] == 'node') then
+    out = { 'auto', 'off', 'status' }
+  else
+    out = {}
+  end
+  return vim.tbl_filter(function(c)
+    return c:sub(1, #arglead) == arglead
+  end, out)
+end
+
+---`:SshDevDevenv [python|node] [auto|off|<value>]` — select the workspace's
+---Python/Node runtime. No `[dest] [workspace]` arguments: use
+---`require("sshdev").devenv({ dest = ..., workspace = ... })` offline.
+---Inside the attached remote UI the command is forwarded to the client.
+vim.api.nvim_create_user_command('SshDevDevenv', function(o)
+  local req, err = require('sshdev.devenv').parse_command(o.args)
+  if not req then
+    return report(err)
+  end
+  local ok, e = pcall(function()
+    require('sshdev.session').devenv(req)
+  end)
+  if not ok then
+    report(e)
+  end
+end, {
+  desc = 'sshdev: select the development environment of a workspace',
+  nargs = '*',
+  complete = complete_devenv,
+})
+
 vim.api.nvim_create_user_command('SshDevLog', function()
   require('sshdev.util').open_log()
 end, { desc = 'sshdev: open the log' })

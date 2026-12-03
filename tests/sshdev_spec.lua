@@ -616,6 +616,7 @@ T.describe('layout: nvim profile / workspace profile paths', function()
   eq(l.helper_file, l.workspace_profile .. '/session.lua')
   eq(l.forward_file, l.workspace_profile .. '/forward.txt')
   eq(l.env_file, l.workspace_profile .. '/env.txt')
+  eq(l.devenv_file, l.workspace_profile .. '/devenv.json')
   eq(l.last_used_file, l.workspace_profile .. '/last_used')
   eq(l.server_pid, l.workspace_profile .. '/server.pid')
 
@@ -746,6 +747,15 @@ local function render_all()
     MODE = '600',
     FIND_RUNNING = Scripts.find_running,
     TOKEN = 'feedbeef',
+    PY_MODE = 'auto',
+    PY_WS = layout.workspace,
+    PY_VENV = layout.workspace .. '/.venv',
+    NODE_WS = layout.workspace,
+    NODE_VERSION = '20.18.1',
+    HOME_DIR = '/home/me',
+    DEVENV_TMP = layout.workspace_profile .. '/devenv.json.tmp-tok',
+    DEVENV_FILE = layout.devenv_file,
+    DEVENV_MANIFEST = '{"env":[],"path":[]}',
   }
   local rendered = {}
   for name, tpl in pairs(Scripts._templates) do

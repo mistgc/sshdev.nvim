@@ -36,6 +36,7 @@
 local Auth = require('sshdev.auth')
 local Bootstrap = require('sshdev.bootstrap')
 local Config = require('sshdev.config')
+local DevEnv = require('sshdev.devenv')
 local Env = require('sshdev.env')
 local Forward = require('sshdev.forward')
 local History = require('sshdev.history')
@@ -74,7 +75,7 @@ local function guard_local()
       .. 'run connection commands from the client -- :detach exits this UI (the '
       .. 'server keeps running), then run the command locally and :SshDevAttach. '
       .. 'Client-owned commands (:SshDevStop, :SshDevStatus, :SshDevSync, '
-      .. ':SshDevInstall, :SshDevProfiles) are forwarded automatically'
+      .. ':SshDevInstall, :SshDevProfiles, :SshDevDevenv) are forwarded automatically'
   end
   -- Verified against real binaries: :detach exists since 0.11, but :connect
   -- (and --remote-ui) only since 0.12. Both ends are version-matched, so the
@@ -372,6 +373,7 @@ local CLIENT_COMMANDS = {
   SshDevSync = { method = 'sync', target = true },
   SshDevInstall = { method = 'install', target = true },
   SshDevProfiles = { method = 'profiles', target = true },
+  SshDevDevenv = { method = 'devenv', target = true },
 }
 
 ---True when `name` is a client-owned command (see CLIENT_COMMANDS).
@@ -577,6 +579,14 @@ local function prepare_attached_session(cfg, parsed, layout)
   -- sshd PATH, which hides cargo/pip/npm tools. Runs AFTER Env.push so an
   -- env.txt PATH stays the base. Best-effort: log only.
   Ssh.push_remote_path(state.control, cfg, layout and layout.home)
+
+  -- Apply the COMPLETE DevEnv snapshot last: it is the highest-priority PATH
+  -- layer and owns only its own variables/path entries. This also clears a
+  -- previous selection when the current one is auto/off/no-match.
+  local devenv_snapshot = DevEnv.active_for(parsed)
+  if devenv_snapshot then
+    DevEnv.push({ control = state.control, snapshot = devenv_snapshot })
+  end
 
   -- re-apply the workspace's persisted forwards (forward_on_connect):
   -- async so it never delays the attach; its messages surface in the
@@ -962,6 +972,10 @@ local function prepare(opts)
     Util.report_error(lerr)
     return nil
   end
+  -- carried by every later ssh script in this flow so the DevEnv prologue can
+  -- identify the workspace it belongs to (one workspace cannot leak into another)
+  parsed.workspace_profile = layout.workspace_profile
+  parsed.workspace = layout.workspace
 
   Util.log('nvim profile "%s" -> %s', layout.nvim_profile_key, layout.nvim_profile)
   Util.log(
@@ -1092,7 +1106,8 @@ local function prepare_remote_env(cfg, parsed, layout)
   if cfg.env_on_connect ~= false then
     Env.load(cfg, parsed, layout)
   end
-  return started
+  local _, derr = DevEnv.prepare(cfg, parsed, layout)
+  return started, derr
 end
 
 -----------------------------------------------------------------------
@@ -1105,11 +1120,15 @@ function M.connect(opts)
   opts = opts or {}
   Proc.launch(function()
     Env.clear()
+    DevEnv.clear()
     local cfg, parsed, layout, probe = prepare(opts)
     if not cfg then
       return
     end
-    prepare_remote_env(cfg, parsed, layout)
+    local _, derr = prepare_remote_env(cfg, parsed, layout)
+    if derr then
+      fail(derr)
+    end
 
     Util.status(('preparing nvim %s on the remote ...'):format(layout.nvim_version))
     local info, ierr = Bootstrap.ensure(cfg, parsed, layout, probe)
@@ -1224,11 +1243,15 @@ function M.install(opts)
   end
   Proc.launch(function()
     Env.clear()
+    DevEnv.clear()
     local cfg, parsed, layout, probe = prepare(opts)
     if not cfg then
       return
     end
-    local net_proxy_forward_started = prepare_remote_env(cfg, parsed, layout)
+    local net_proxy_forward_started, derr = prepare_remote_env(cfg, parsed, layout)
+    if derr then
+      fail(derr)
+    end
     Util.status(('preparing nvim %s on the remote ...'):format(layout.nvim_version))
     local info, ierr = Bootstrap.ensure(cfg, parsed, layout, probe)
     if not info then
@@ -1285,11 +1308,15 @@ function M.sync(opts)
   end
   Proc.launch(function()
     Env.clear()
+    DevEnv.clear()
     local cfg, parsed, layout, probe = prepare(opts)
     if not cfg then
       return
     end
-    local net_proxy_forward_started = prepare_remote_env(cfg, parsed, layout)
+    local net_proxy_forward_started, derr = prepare_remote_env(cfg, parsed, layout)
+    if derr then
+      fail(derr)
+    end
     local info, ierr = Bootstrap.ensure(cfg, parsed, layout, probe)
     if not info then
       fail(ierr)
@@ -1379,6 +1406,8 @@ function M.forward(opts)
         return Util.report_error(('the active session destination "%s" is invalid'):format(info.dest))
       end
       parsed.port = info.port
+      parsed.workspace_profile = info.workspace_profile
+      parsed.workspace = info.workspace
       Util.log('forward: active session profile "%s"', info.workspace_profile_key)
       return Forward.open({
         cfg = cfg,
@@ -1451,6 +1480,8 @@ function M.env(opts)
         return Util.report_error(('the active session destination "%s" is invalid'):format(info.dest))
       end
       parsed.port = info.port
+      parsed.workspace_profile = info.workspace_profile
+      parsed.workspace = info.workspace
       Util.log('env: active session profile "%s"', info.workspace_profile_key)
       return Env.open({
         cfg = cfg,
@@ -1513,6 +1544,8 @@ function M._remote_env_apply(profile)
     return
   end
   parsed.port = info.port
+  parsed.workspace_profile = info.workspace_profile
+  parsed.workspace = info.workspace
   Proc.launch(function()
     Env.apply_remote({
       cfg = cfg,
@@ -1523,6 +1556,157 @@ function M._remote_env_apply(profile)
       workspace_profile_key = info.workspace_profile_key,
       control = state.control,
     })
+  end)
+end
+
+---Build the DevEnv context for the ACTIVE session without another probe.
+---@param cfg table
+---@param info table
+---@return table ctx
+local function active_devenv_ctx(cfg, info)
+  local parsed = Util.parse_dest(info.dest)
+  parsed.port = info.port
+  parsed.workspace_profile = info.workspace_profile
+  parsed.workspace = info.workspace
+  local layout = {
+    workspace = info.workspace,
+    workspace_profile = info.workspace_profile,
+    workspace_profile_key = info.workspace_profile_key,
+    root = info.remote_root,
+    home = info.home,
+  }
+  return {
+    cfg = cfg,
+    parsed = parsed,
+    layout = layout,
+    control = state.control,
+  }
+end
+
+---Does an explicit `{ dest, workspace }` request name the active session?
+---@param cfg table
+---@param info table
+---@param opts table
+---@return boolean
+local function targets_active_session(cfg, info, opts)
+  if opts.dest then
+    local spec = cfg.remotes[opts.dest] or opts.dest
+    local parsed = Util.parse_dest(spec)
+    if not parsed or Util.format_dest(parsed) ~= info.dest then
+      return false
+    end
+  end
+  if opts.workspace then
+    local function norm(path)
+      path = vim.trim(path)
+      if path:sub(1, 2) == '~/' then
+        path = Util.join_remote(info.home or '', path:sub(3))
+      end
+      return (path:gsub('/+$', ''))
+    end
+    if norm(opts.workspace) ~= norm(info.workspace or '') then
+      return false
+    end
+  end
+  return true
+end
+
+---Report DevEnv status into the client surface.
+---@param snapshot table|nil
+---@param opts table
+local function report_devenv_status(snapshot, opts)
+  local lines = DevEnv.status_lines(snapshot, opts)
+  for _, line in ipairs(lines) do
+    Util.log('%s', line)
+  end
+  Util.notify(table.concat(lines, '\n'))
+end
+
+---`:SshDevDevenv [python|node] [auto|off|status|<value>]` —
+---per-workspace development environments. The client owns mutations: typed
+---inside the ATTACHED remote UI the command is forwarded here through the
+---control channel, so persistence, resolution and the runtime push have one
+---owner.
+---@param opts table { action?, language?, value?, args?, dest?, workspace? }
+function M.devenv(opts)
+  opts = opts or {}
+  if M.forward_to_client('SshDevDevenv', opts) then
+    return
+  end
+  Proc.launch(function()
+    local ok, err = guard_local()
+    if not ok then
+      return Util.report_error(err)
+    end
+
+    local req = { action = opts.action, language = opts.language, value = opts.value }
+    if not req.action then
+      local parsed_req, perr = DevEnv.parse_command(opts.args)
+      if not parsed_req then
+        return Util.report_error(perr)
+      end
+      req = parsed_req
+    end
+
+    local cfg = Config.get()
+    if opts.cfg then
+      cfg = vim.tbl_deep_extend('force', cfg, opts.cfg)
+    end
+
+    local info = state.info
+    local use_active = info and info.remote_root and targets_active_session(cfg, info, opts)
+
+    if use_active then
+      local ctx = active_devenv_ctx(cfg, info)
+      if req.action == 'status' then
+        local snapshot = DevEnv.active_for(ctx.parsed)
+        if not snapshot then
+          DevEnv.load(cfg, ctx.parsed, ctx.layout)
+          snapshot = DevEnv.resolve(cfg, ctx.parsed, ctx.layout, { strict = false })
+        end
+        return report_devenv_status(snapshot, {
+          control = ctx.control,
+          workspace = info.workspace,
+          store = DevEnv._state().store,
+        })
+      end
+      local _, serr = DevEnv.select(ctx, req)
+      if serr then
+        Util.report_error(serr)
+      end
+      return
+    end
+
+    if not opts.dest and not opts.workspace and not cfg.host then
+      return Util.notify(
+        'no active sshdev session and no destination given: connect first '
+          .. '(:SshDevConnect) or pass { dest, workspace } through '
+          .. 'require("sshdev").devenv()',
+        vim.log.levels.ERROR
+      )
+    end
+
+    local pcfg, parsed, layout = prepare(opts)
+    if not pcfg then
+      return
+    end
+    if req.action == 'status' then
+      DevEnv.load(pcfg, parsed, layout)
+      local snapshot = DevEnv.resolve(pcfg, parsed, layout, { strict = false })
+      return report_devenv_status(snapshot, {
+        workspace = layout.workspace,
+        store = DevEnv._state().store,
+      })
+    end
+    local _, serr = DevEnv.select({
+      cfg = pcfg,
+      parsed = parsed,
+      layout = layout,
+      control = nil,
+    }, req)
+    if serr then
+      Util.report_error(serr)
+    end
   end)
 end
 
@@ -1551,6 +1735,8 @@ function M._remote_forward_apply(profile)
     return
   end
   parsed.port = info.port
+  parsed.workspace_profile = info.workspace_profile
+  parsed.workspace = info.workspace
   Proc.launch(function()
     require('sshdev.forward').apply_remote({
       cfg = cfg,
@@ -1588,6 +1774,7 @@ function M.stop(opts)
     stop_net_proxy_forward()
     Forward.kill()
     Env.clear()
+    DevEnv.clear()
     local info = state.info
     if not info then
       return Util.notify('no active sshdev session to stop (local state only)')
@@ -1697,6 +1884,11 @@ function M.status(opts)
     local envline = Env.status_line()
     if envline then
       lines[#lines + 1] = envline
+    end
+
+    local devenvline = DevEnv.status_line()
+    if devenvline then
+      lines[#lines + 1] = devenvline
     end
 
     local entries = History.list()
@@ -1848,12 +2040,15 @@ function M.teardown_local()
   stop_net_proxy_forward()
   Forward.kill()
   Env.clear()
+  DevEnv.clear()
 end
 
 ---Introspection for tests.
 function M.state()
   return {
     info = state.info and vim.deepcopy(state.info) or nil,
+    control = state.control ~= nil,
+    attached = state.attached,
     tunnel_alive = state.tunnel and state.tunnel.alive or false,
     ui_proxy_alive = state.ui_proxy ~= nil and UiProxy.alive(state.ui_proxy),
     reconnected = state.reconnected,

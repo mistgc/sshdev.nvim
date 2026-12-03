@@ -107,6 +107,18 @@ function M.env(opts)
   session().env(opts)
 end
 
+---Select/report the workspace's development environment (like |:SshDevDevenv|).
+---opts: { dest = "[user@]host[:port]", workspace = "remote project dir",
+---        action = "status"|"refresh"|"auto"|"off"|"set",
+---        language = "python"|"node", value = "value for a set action" }
+---
+---Without an active session, `dest`/`workspace` target the workspace
+---unambiguously; the Ex command instead requires an active session (or the
+---configured default destination).
+function M.devenv(opts)
+  session().devenv(opts)
+end
+
 ---Stop the remote server (saves session.vim) and the local tunnel.
 ---Typed inside the ATTACHED remote session, the command is forwarded to
 ---the client and runs there (the remote has no local session to stop).
