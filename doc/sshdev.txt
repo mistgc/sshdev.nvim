@@ -222,6 +222,12 @@ right after the restore, and again shortly after the first UI attaches
 (when lazy-loaded plugins have registered their handlers). Without this,
 restored buffers would show no syntax highlighting, treesitter or LSP.
 
+After sourcing the session, sshdev also puts the global and every
+window-local directory back on the workspace. A restored terminal (or a
+stale window-local directory) can otherwise leave the current window and
+`vim.uv.cwd()` at `$HOME`; file-tree plugins such as nvim-tree root
+themselves with `vim.uv.cwd()` and would open at the wrong directory.
+
 Sessions are per workspace; plugins/state are per nvim profile, so two
 workspaces can share a config and still keep independent sessions.
 

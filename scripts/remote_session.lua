@@ -9,6 +9,7 @@
 --   SSHDEV_REMOTE=1
 --   SSHDEV_WORKSPACE_PROFILE=<absolute workspace profile dir>
 --   SSHDEV_NVIM_PROFILE=<absolute nvim profile dir>
+--   SSHDEV_WORKSPACE=<absolute remote project directory>
 --   SSHDEV_SESSION=<absolute session.vim path, or empty>
 --   SSHDEV_RESTORE=1|0
 --
@@ -16,7 +17,12 @@
 --   1. restore session.vim when the server (re)starts, if configured
 --   2. save session.vim when the server exits, so the next :SshDevConnect
 --      brings the user back to the same buffers/windows/layout
---   3. re-establish FileType on the restored buffers: session sourcing
+--   3. keep the server rooted in the workspace: a terminal buffer or a
+--      window-local directory recorded in session.vim can leave the
+--      CURRENT window (and libuv's cwd) somewhere else, typically $HOME;
+--      file-tree plugins such as nvim-tree would then open at the wrong
+--      root even though vim.fn.getcwd(-1, -1) reports the workspace
+--   4. re-establish FileType on the restored buffers: session sourcing
 --      reads them with the ordinary read events suppressed (no
 --      BufReadPost/FileType), so treesitter/LSP/syntax never attach
 --      without this step
@@ -33,12 +39,53 @@ local restore = vim.env.SSHDEV_RESTORE ~= '0'
 -- SSHDEV_PROFILE is the pre-refactor name; keep reading it for one upgrade.
 local workspace_profile = vim.env.SSHDEV_WORKSPACE_PROFILE or vim.env.SSHDEV_PROFILE or ''
 local nvim_profile = vim.env.SSHDEV_NVIM_PROFILE or ''
+local workspace = vim.env.SSHDEV_WORKSPACE or ''
 
 local function esc(p)
   return vim.fn.fnameescape(p)
 end
 
 local restored = false
+
+---The workspace directory to keep the server rooted in.
+---
+---SSHDEV_WORKSPACE is exported by the server start script. Older servers
+---started before that variable existed fall back to the workspace.txt
+---metadata next to session.lua.
+---@return string
+local function workspace_dir()
+  if workspace ~= '' then
+    return workspace
+  end
+  if workspace_profile ~= '' then
+    local f = io.open(workspace_profile .. '/workspace.txt', 'r')
+    if f then
+      local line = f:read('*l')
+      f:close()
+      if type(line) == 'string' then
+        return vim.trim(line)
+      end
+    end
+  end
+  return ''
+end
+
+---Restore the global/current-window working directory to the workspace.
+---
+---Sourcing session.vim restores buffers and windows, but a restored
+---terminal (or a stale window-local directory) can make the current window
+---and vim.uv.cwd() point somewhere else -- usually $HOME. nvim-tree roots
+---itself with vim.uv.cwd(), so it would open at $HOME instead of the
+---project. Normalize every window in every tab, not just the current one.
+local function restore_workspace_cwd()
+  local dir = workspace_dir()
+  if dir == '' or vim.fn.isdirectory(dir) == 0 then
+    return
+  end
+  local escaped = esc(dir)
+  pcall(vim.cmd, 'cd ' .. escaped)
+  pcall(vim.cmd, 'tabdo windo lcd ' .. escaped)
+end
 
 ---Re-establish FileType on the buffers the session restored.
 ---
@@ -82,6 +129,7 @@ local function restore_session()
   restored = true
   if vim.fn.filereadable(session_path) == 1 then
     local ok = pcall(vim.cmd, 'silent! source ' .. esc(session_path))
+    restore_workspace_cwd()
     if ok then
       -- handlers registered at init time attach right away; plugin
       -- managers that defer loading until UIEnter get a second pass
@@ -91,7 +139,11 @@ local function restore_session()
         callback = function()
           -- lazy loading settles around UIEnter; give it a moment so the
           -- second pass sees the late-registered FileType handlers
-          vim.defer_fn(reestablish_filetypes, 300)
+          restore_workspace_cwd()
+          vim.defer_fn(function()
+            restore_workspace_cwd()
+            reestablish_filetypes()
+          end, 300)
         end,
         desc = 'sshdev: re-attach treesitter/LSP to the restored buffers',
       })

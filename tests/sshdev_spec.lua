@@ -926,6 +926,8 @@ T.describe('remote scripts: start (server + per-workspace session)', function()
   ok(start:find('export SSHDEV_RESTORE="$RESTORE"', 1, true) ~= nil, 'restore flag exported')
   ok(start:find('export SSHDEV_WORKSPACE_PROFILE="$WS_PROFILE"', 1, true) ~= nil,
     'workspace profile exported')
+  ok(start:find('export SSHDEV_WORKSPACE="$WORKSPACE"', 1, true) ~= nil,
+    'workspace directory exported for the session helper')
   ok(start:find('export SSHDEV_NVIM_PROFILE="$NP"', 1, true) ~= nil, 'nvim profile exported')
   ok(start:find('mkdir -p "$WORKSPACE"', 1, true) ~= nil, 'workspace created')
   ok(start:find('XDG_DATA_HOME="$NP/xdg/share"', 1, true) ~= nil, 'data home = xdg/share')
@@ -2704,6 +2706,12 @@ T.describe('session helper (scripts/remote_session.lua)', function()
     ok(src:find('SSHDEV_REMOTE', 1, true) ~= nil, 'guarded by env')
     ok(src:find('SSHDEV_WORKSPACE_PROFILE', 1, true) ~= nil, 'reads the workspace profile env')
     ok(src:find('SSHDEV_NVIM_PROFILE', 1, true) ~= nil, 'reads the nvim profile env')
+    ok(src:find('SSHDEV_WORKSPACE', 1, true) ~= nil, 'reads the workspace directory env')
+    -- session restore can leave the current window at $HOME; nvim-tree roots
+    -- itself with vim.uv.cwd(), so the helper must put it back on the workspace
+    ok(src:find('restore_workspace_cwd', 1, true) ~= nil, 'restores the workspace cwd')
+    ok(src:find('tabdo windo lcd', 1, true) ~= nil, 'normalizes window-local directories')
+    ok(src:find('workspace.txt', 1, true) ~= nil, 'falls back to workspace.txt for older servers')
     -- session persistence replaced quit hijacking entirely
     ok(src:find('cnoreabbrev', 1, true) == nil, 'no quit hijacking')
     ok(src:find('Detach', 1, true) == nil, 'no detach commands')

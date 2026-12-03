@@ -597,6 +597,7 @@ export NVIM_APPNAME=nvim-config
 export SSHDEV_REMOTE=1
 export SSHDEV_NVIM_PROFILE="$NP"
 export SSHDEV_WORKSPACE_PROFILE="$WS_PROFILE"
+export SSHDEV_WORKSPACE="$WORKSPACE"
 export SSHDEV_SESSION="$SESSION"
 export SSHDEV_RESTORE="$RESTORE"
 # key manifest of the injected environment: lets a later runtime push unset

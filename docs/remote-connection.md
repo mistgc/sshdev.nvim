@@ -509,13 +509,20 @@ back into `server.pid`, i.e. they *adopt* a running server).
 ### 7.4 Session persistence
 
 The remote `session.lua` (`scripts/remote_session.lua`, self-contained,
-requiring no plugins) is responsible for exactly three things:
+requiring no plugins) is responsible for four things:
 
 | When | What happens |
 | --- | --- |
 | server start (after `VimEnter`) | restore `session.vim` when `SSHDEV_RESTORE=1` and it exists |
+| after restore | put the global and every window-local directory back on the workspace |
 | server exit (`VimLeavePre`) | write the session to `<workspace-profile>/session.vim` |
 | after restore + when the first UI attaches | re-establish `FileType` on the restored buffers |
+
+The directory repair matters for file-tree plugins: a restored terminal or a
+stale window-local directory can leave the current window (and `vim.uv.cwd()`,
+which nvim-tree uses for its root) at `$HOME` even though the global directory
+is the workspace. sshdev therefore re-applies the workspace directory after
+sourcing the session and once more when the first UI attaches.
 
 The FileType repair is mandatory: session sourcing loads buffer contents
 but **suppresses the read events** (no `BufReadPost` → no filetype
