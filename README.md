@@ -1,7 +1,11 @@
 # sshdev.nvim
 
-Edit remote projects with **your local Neovim config**, over SSH, with a
-persistent remote server and session restore.
+Remote development for Neovim that works like **VS Code Remote - SSH**: your
+**local Neovim UI** attaches over an SSH tunnel to a remote `nvim --headless
+--listen` server. `sshdev.nvim` automatically bootstraps a matching remote
+Neovim binary, syncs **your local Neovim config** and plugins into a reusable
+remote profile, and maintains persistent per-workspace sessions with session
+restore, auto-reconnect, and port/proxy forwarding.
 
 ## Demo
 
