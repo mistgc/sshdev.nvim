@@ -2710,7 +2710,9 @@ T.describe('session helper (scripts/remote_session.lua)', function()
     -- session restore can leave the current window at $HOME; nvim-tree roots
     -- itself with vim.uv.cwd(), so the helper must put it back on the workspace
     ok(src:find('restore_workspace_cwd', 1, true) ~= nil, 'restores the workspace cwd')
-    ok(src:find('tabdo windo lcd', 1, true) ~= nil, 'normalizes window-local directories')
+    ok(src:find('nvim_set_current_dir', 1, true) ~= nil, 'uses the cwd API')
+    ok(src:find('nvim_win_call', 1, true) ~= nil, 'normalizes window-local directories')
+    ok(src:find("vim.cmd, 'cd ", 1, true) == nil, 'no Ex command string for the cwd')
     ok(src:find('workspace.txt', 1, true) ~= nil, 'falls back to workspace.txt for older servers')
     -- session persistence replaced quit hijacking entirely
     ok(src:find('cnoreabbrev', 1, true) == nil, 'no quit hijacking')

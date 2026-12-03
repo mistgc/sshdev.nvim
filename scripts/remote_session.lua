@@ -79,12 +79,20 @@ end
 ---project. Normalize every window in every tab, not just the current one.
 local function restore_workspace_cwd()
   local dir = workspace_dir()
-  if dir == '' or vim.fn.isdirectory(dir) == 0 then
+  local stat = dir ~= '' and vim.uv.fs_stat(dir) or nil
+  if not stat or stat.type ~= 'directory' then
     return
   end
-  local escaped = esc(dir)
-  pcall(vim.cmd, 'cd ' .. escaped)
-  pcall(vim.cmd, 'tabdo windo lcd ' .. escaped)
+  -- nvim_set_current_dir() is the global-cwd API; running it in a window's
+  -- context also clears that window's local directory, like :cd does.
+  pcall(vim.api.nvim_set_current_dir, dir)
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_is_valid(win) then
+      pcall(vim.api.nvim_win_call, win, function()
+        vim.api.nvim_set_current_dir(dir)
+      end)
+    end
+  end
 end
 
 ---Re-establish FileType on the buffers the session restored.
